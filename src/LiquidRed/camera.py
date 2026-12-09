@@ -136,11 +136,11 @@ class Camera:
 
         if "a" in pressed:
             self.x -= speed * np.cos(self.yaw_angle)
-            self.z -= speed * np.sin(self.yaw_angle)
+            self.z += speed * np.sin(self.yaw_angle)
 
         if "d" in pressed:
             self.x += speed * np.cos(self.yaw_angle)
-            self.z += speed * np.sin(self.yaw_angle)
+            self.z -= speed * np.sin(self.yaw_angle)
 
         if "," in pressed:
             self.yaw_angle += 0.002

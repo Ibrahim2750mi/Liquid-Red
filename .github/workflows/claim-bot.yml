@@ -20,8 +20,11 @@ permissions:
 jobs:
   ask:
     if: (github.event_name == 'issue_comment' && !github.event.issue.pull_request) || (github.event_name == 'workflow_dispatch' && inputs.comment_id != '')
+    # One lane per comment: after asking, this job watches for a thumbs-up for
+    # up to an hour, and must not hold up other people's claims meanwhile.
     concurrency:
-      group: claim-bot-ask-${{ github.event.issue.number || inputs.comment_id }}
+      group: claim-bot-ask-${{ github.event.comment.id || inputs.comment_id }}
+    timeout-minutes: 70
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +34,8 @@ jobs:
         with:
           script: |
             const bot = require('./.github/scripts/claim-bot.js');
-            await bot.onComment({ github, context, core, commentId: process.env.COMMENT_ID });
+            const questionId = await bot.onComment({ github, context, core, commentId: process.env.COMMENT_ID });
+            if (questionId) await bot.waitForConfirmation({ github, context, core, questionId });
         env:
           COMMENT_ID: ${{ inputs.comment_id }}
 

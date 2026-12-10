@@ -107,13 +107,36 @@ async function onComment({ github, context, core, commentId }) {
     return;
   }
 
-  await say(
+  const { data: question } = await say(
     `@${login} do you want to be assigned this issue? ` +
       `React with 👍 to **this comment** to confirm.\n\n` +
-      `<sub>The bot checks for reactions every few minutes. ` +
-      `This question is removed after ${EXPIRE_HOURS} hours if nobody confirms.</sub>\n` +
+      `<sub>React within an hour to be assigned right away; later reactions are picked up ` +
+      `the next time the bot runs. This question is removed after ${EXPIRE_HOURS} hours ` +
+      `if nobody confirms.</sub>\n` +
       marker(login)
   );
+  return question && question.id;
+}
+
+// After asking, keep watching that question so a thumbs-up is handled within
+// seconds. (GitHub has no reaction event, and scheduled runs are unreliable.)
+async function waitForConfirmation({ github, context, core, questionId, minutes = 60, everySeconds = 30 }) {
+  const { owner, repo } = context.repo;
+  const deadline = Date.now() + minutes * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, everySeconds * 1000));
+    try {
+      await github.rest.issues.getComment({ owner, repo, comment_id: questionId });
+    } catch (e) {
+      if (e.status === 404) {
+        core.info("Question answered or removed; done watching.");
+        return;
+      }
+      throw e;
+    }
+    await checkReactions({ github, context, core });
+  }
+  core.info(`No thumbs-up within ${minutes} minutes; later runs will pick it up.`);
 }
 
 // Step 2: scheduled check of the bot's open questions.
@@ -170,4 +193,4 @@ async function checkReactions({ github, context, core }) {
   }
 }
 
-module.exports = { onComment, checkReactions, isClaim, markedUser, marker };
+module.exports = { onComment, checkReactions, waitForConfirmation, isClaim, markedUser, marker };

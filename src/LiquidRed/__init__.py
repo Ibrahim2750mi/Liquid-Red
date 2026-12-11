@@ -3,6 +3,7 @@ from importlib import import_module
 from .camera import Camera
 from . import geometry
 from .grid import Renderer
+from .mesh import Mesh as Mesh
 from .objects import Cube, Edge, Object
 
 

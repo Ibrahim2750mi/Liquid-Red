@@ -1,0 +1,275 @@
+from dataclasses import FrozenInstanceError, is_dataclass
+
+import numpy as np
+import pytest
+
+from LiquidRed import Mesh
+from LiquidRed.geometry import Point3d, point_position_wrt_line
+
+
+@pytest.fixture
+def triangle():
+    return np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]]), np.array([[0, 1, 2]])
+
+
+def test_mesh_stores_owned_arrays_and_caches_unit_normals(triangle):
+    vertices, faces = triangle
+    mesh = Mesh(vertices, faces)
+    assert is_dataclass(mesh)
+    assert mesh.vertices.dtype == np.float64
+    assert np.issubdtype(mesh.faces.dtype, np.integer)
+    np.testing.assert_array_equal(mesh.face_normals, [[0.0, 0.0, 1.0]])
+    assert mesh.face_normals is mesh.face_normals
+    vertices[:] = 7
+    faces[:] = 0
+    np.testing.assert_array_equal(mesh.vertices, [[0, 0, 0], [2, 0, 0], [0, 3, 0]])
+    np.testing.assert_array_equal(mesh.faces, [[0, 1, 2]])
+    for array in (mesh.vertices, mesh.faces, mesh.face_normals):
+        with pytest.raises(ValueError):
+            array.flat[0] = 9
+    with pytest.raises(FrozenInstanceError):
+        mesh.vertices = vertices
+
+
+def test_integer_vertices_and_unsigned_indices_are_supported():
+    mesh = Mesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], np.array([[0, 1, 2]], dtype=np.uint32))
+    np.testing.assert_array_equal(mesh.face_normals, [[0, 0, 1]])
+
+
+def test_degenerate_faces_have_zero_normals_without_warnings():
+    with np.errstate(all="raise"):
+        mesh = Mesh([[0, 0, 0], [1, 1, 1], [2, 2, 2]], [[0, 1, 2], [0, 0, 1]])
+    np.testing.assert_array_equal(mesh.face_normals, np.zeros((2, 3)))
+
+
+def test_translated_collinear_face_has_zero_normal():
+    mesh = Mesh([[1, 2, 3], [3, 6, 9], [5, 10, 15]], [[0, 1, 2]])
+    np.testing.assert_array_equal(mesh.face_normals, [[0, 0, 0]])
+
+
+def test_extreme_finite_coordinates_do_not_overflow():
+    with np.errstate(all="raise"):
+        mesh = Mesh([[-1e308, 0, 0], [1e308, 0, 0], [0, 1e308, 0]], [[0, 1, 2]])
+    np.testing.assert_array_equal(mesh.face_normals, [[0, 0, 1]])
+
+
+def test_reversing_winding_reverses_normal(triangle):
+    vertices, faces = triangle
+    np.testing.assert_array_equal(Mesh(vertices, faces[:, ::-1]).face_normals, [[0, 0, -1]])
+
+
+@pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
+def test_face_normals_are_independent_of_scale(scale):
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 1]], dtype=float) * scale
+    with np.errstate(all="raise"):
+        mesh = Mesh(vertices, [[0, 1, 2]])
+    np.testing.assert_allclose(mesh.face_normals, [[0, -1 / np.sqrt(2), 1 / np.sqrt(2)]])
+
+
+def test_face_normals_are_independent_of_translation(triangle):
+    vertices, faces = triangle
+    mesh = Mesh(vertices + [10, -20, 30], faces)
+    np.testing.assert_allclose(mesh.face_normals, [[0, 0, 1]])
+
+
+def test_front_facing_triangle_matches_renderer_edge_sign():
+    points = [Point3d(-1, -1, 5), Point3d(-1, 1, 5), Point3d(1, -1, 5)]
+    mesh = Mesh(points, [[0, 1, 2]])
+    assert np.dot(mesh.face_normals[0], np.mean(points, axis=0)) < 0
+    assert point_position_wrt_line(points[0], points[1], points[2].x, points[2].y) > 0
+
+
+@pytest.mark.parametrize("vertex_count", [0, 3])
+def test_empty_faces(vertex_count):
+    mesh = Mesh(np.zeros((vertex_count, 3)), np.empty((0, 3), dtype=int))
+    assert mesh.face_normals.shape == (0, 3)
+
+
+@pytest.mark.parametrize(
+    "vertices",
+    [
+        [],
+        [[0, 1]],
+        [0, 1, 2],
+        [[[0, 1, 2]]],
+        [[0, 1, 2], [0]],
+        [[0, 0, np.nan]],
+        [[0, np.inf, 0]],
+        [["0", "1", "2"]],
+        [[True, False, True]],
+        [[0j, 1j, 2j]],
+    ],
+)
+def test_invalid_vertices_raise_clear_value_error(vertices):
+    with pytest.raises(ValueError, match="vertices"):
+        Mesh(vertices, np.empty((0, 3), dtype=int))
+
+
+@pytest.mark.parametrize(
+    "faces",
+    [
+        [],
+        [0, 1, 2],
+        [[0, 1]],
+        [[0, 1, 2, 0]],
+        [[0, 1.0, 2]],
+        [[True, False, True]],
+        [["0", "1", "2"]],
+        [[0, 1, -1]],
+        [[0, 1, 3]],
+        [[0, 1, 2**64 - 1]],
+        [[0, 1], [0]],
+    ],
+)
+def test_invalid_faces_raise_clear_value_error(triangle, faces):
+    with pytest.raises(ValueError, match="faces"):
+        Mesh(triangle[0], faces)
+
+
+def test_faces_cannot_reference_empty_vertices():
+    with pytest.raises(ValueError, match="faces"):
+        Mesh(np.empty((0, 3)), [[0, 0, 0]])
+
+
+def test_optional_vertex_normals_and_rgb_colors_are_copied(triangle):
+    normals = np.array([[0, 0, 2]] * 3, dtype=float)
+    colors = np.array([[255, 64, 0]])
+    mesh = Mesh(*triangle, normals=normals, colors=colors)
+    normals[:] = 0
+    colors[:] = 0
+    np.testing.assert_array_equal(mesh.normals, [[0, 0, 2]] * 3)
+    np.testing.assert_array_equal(mesh.colors, [[255, 64, 0]])
+    np.testing.assert_array_equal(mesh.face_normals, [[0, 0, 1]])
+    assert mesh.colors.dtype == np.uint8
+    assert not mesh.normals.flags.writeable
+    assert not mesh.colors.flags.writeable
+
+
+def test_mesh_color_and_missing_optional_data(triangle):
+    mesh = Mesh(*triangle)
+    assert mesh.normals is None
+    assert mesh.colors is None
+    np.testing.assert_array_equal(Mesh(*triangle, colors=(255, 0, 128)).colors, [255, 0, 128])
+
+
+@pytest.mark.parametrize("normals", [[[0, 0, 1]], np.zeros((3, 2)), [[0, 0, np.nan]] * 3, [["0"] * 3] * 3])
+def test_invalid_normals(triangle, normals):
+    with pytest.raises(ValueError, match="normals"):
+        Mesh(*triangle, normals=normals)
+
+
+@pytest.mark.parametrize(
+    "colors",
+    [
+        (1, 2),
+        (1, 2, 3, 4),
+        (-1, 0, 0),
+        (256, 0, 0),
+        (0.5, 1, 2),
+        (True, False, True),
+        ("1", "2", "3"),
+        [[0, 0, 0], [0, 0, 0]],
+    ],
+)
+def test_invalid_colors(triangle, colors):
+    with pytest.raises(ValueError, match="colors"):
+        Mesh(*triangle, colors=colors)
+
+
+def test_box_dimensions_and_counts():
+    mesh = Mesh.box(2, 4, 6)
+    assert mesh.vertices.shape == (8, 3)
+    assert mesh.faces.shape == (12, 3)
+    np.testing.assert_array_equal(mesh.vertices.min(axis=0), [-1, -2, -3])
+    np.testing.assert_array_equal(mesh.vertices.max(axis=0), [1, 2, 3])
+    assert set(map(tuple, mesh.face_normals)) == {(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)}
+
+
+def test_plane_front_is_up_and_area_matches_dimensions():
+    mesh = Mesh.plane(4, 6)
+    assert mesh.vertices.shape == (4, 3)
+    assert mesh.faces.shape == (2, 3)
+    np.testing.assert_array_equal(mesh.vertices.min(axis=0), [-2, 0, -3])
+    np.testing.assert_array_equal(mesh.vertices.max(axis=0), [2, 0, 3])
+    np.testing.assert_array_equal(mesh.face_normals, [[0, -1, 0]] * 2)
+    triangles = mesh.vertices[mesh.faces]
+    areas = np.linalg.norm(np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]), axis=1) / 2
+    assert areas.sum() == pytest.approx(24)
+
+
+@pytest.mark.parametrize("segments", [3, 4, 8, 17])
+@pytest.mark.parametrize("shape", ["box", "cylinder", "cone", "sphere"])
+def test_closed_primitives_are_outward_and_watertight(shape, segments):
+    mesh = (
+        Mesh.box(2, 4, 6)
+        if shape == "box"
+        else (Mesh.sphere(2, segments) if shape == "sphere" else getattr(Mesh, shape)(2, 4, segments))
+    )
+    triangles = mesh.vertices[mesh.faces]
+    centres = triangles.mean(axis=1)
+    assert np.all(np.einsum("ij,ij->i", mesh.face_normals, centres) > 0)
+    np.testing.assert_allclose(np.linalg.norm(mesh.face_normals, axis=1), 1)
+    assert np.unique(mesh.vertices, axis=0).shape == mesh.vertices.shape
+    assert np.array_equal(np.unique(mesh.faces), np.arange(len(mesh.vertices)))
+    edges = np.concatenate([mesh.faces[:, [0, 1]], mesh.faces[:, [1, 2]], mesh.faces[:, [2, 0]]])
+    _, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    assert np.all(counts == 2)
+    directed = set(map(tuple, edges))
+    assert len(directed) == len(edges)
+    assert all((end, start) in directed for start, end in edges)
+    assert len(mesh.vertices) - len(counts) + len(mesh.faces) == 2
+
+
+@pytest.mark.parametrize("segments", [3, 8])
+def test_round_primitives_dimensions_and_resolution(segments):
+    cylinder = Mesh.cylinder(2, 6, segments)
+    assert cylinder.vertices.shape == (2 * segments + 2, 3)
+    assert cylinder.faces.shape == (4 * segments, 3)
+    np.testing.assert_allclose(np.linalg.norm(cylinder.vertices[: 2 * segments, [0, 2]], axis=1), 2)
+    assert set(cylinder.vertices[:, 1]) == {-3, 3}
+    cone = Mesh.cone(2, 6, segments)
+    assert cone.vertices.shape == (segments + 2, 3)
+    assert cone.faces.shape == (2 * segments, 3)
+    assert np.any(np.all(cone.vertices == [0, -3, 0], axis=1))
+    np.testing.assert_allclose(np.linalg.norm(cone.vertices[:segments, [0, 2]], axis=1), 2)
+    sphere = Mesh.sphere(2, segments)
+    assert sphere.vertices.shape == (2 + segments * (segments - 1), 3)
+    assert sphere.faces.shape == (2 * segments * (segments - 1), 3)
+    np.testing.assert_allclose(np.linalg.norm(sphere.vertices, axis=1), 2)
+    assert np.count_nonzero(sphere.vertices[:, 1] == -2) == 1
+    assert np.count_nonzero(sphere.vertices[:, 1] == 2) == 1
+
+
+@pytest.mark.parametrize("value", [0, -1, np.nan, np.inf, True, "2", [2]])
+@pytest.mark.parametrize(
+    "factory,arguments,position,name",
+    [
+        (Mesh.box, [2, 3, 4], 0, "w"),
+        (Mesh.box, [2, 3, 4], 1, "h"),
+        (Mesh.box, [2, 3, 4], 2, "d"),
+        (Mesh.plane, [2, 4], 0, "w"),
+        (Mesh.plane, [2, 4], 1, "d"),
+        (Mesh.cylinder, [2, 4, 8], 0, "r"),
+        (Mesh.cylinder, [2, 4, 8], 1, "h"),
+        (Mesh.cone, [2, 4, 8], 0, "r"),
+        (Mesh.cone, [2, 4, 8], 1, "h"),
+        (Mesh.sphere, [2, 8], 0, "r"),
+    ],
+)
+def test_invalid_primitive_dimensions(factory, arguments, position, name, value):
+    arguments = arguments.copy()
+    arguments[position] = value
+    with pytest.raises(ValueError, match=name):
+        factory(*arguments)
+
+
+@pytest.mark.parametrize("segments", [0, 1, 2, -1, 3.0, True, "8", np.nan])
+@pytest.mark.parametrize("factory", [Mesh.cylinder, Mesh.cone, Mesh.sphere])
+def test_invalid_resolution(factory, segments):
+    arguments = (2, segments) if factory == Mesh.sphere else (2, 4, segments)
+    with pytest.raises(ValueError, match="seg"):
+        factory(*arguments)
+
+
+def test_numpy_scalar_dimensions_and_resolution():
+    assert Mesh.cylinder(np.float64(2), np.int64(4), np.int64(8)).faces.shape == (32, 3)

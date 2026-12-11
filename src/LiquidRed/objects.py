@@ -93,11 +93,11 @@ class Cube(Object):
         ]
 
         self.faces = [
-            (self.vertices[0], self.vertices[1], self.vertices[2], self.vertices[3]),
+            (self.vertices[0], self.vertices[3], self.vertices[2], self.vertices[1]),
             (self.vertices[4], self.vertices[5], self.vertices[6], self.vertices[7]),
             (self.vertices[0], self.vertices[1], self.vertices[5], self.vertices[4]),
             (self.vertices[2], self.vertices[3], self.vertices[7], self.vertices[6]),
-            (self.vertices[0], self.vertices[3], self.vertices[7], self.vertices[4]),
+            (self.vertices[0], self.vertices[4], self.vertices[7], self.vertices[3]),
             (self.vertices[1], self.vertices[2], self.vertices[6], self.vertices[5]),
         ]
 

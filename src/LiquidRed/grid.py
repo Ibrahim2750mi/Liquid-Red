@@ -1,6 +1,7 @@
 import numpy as np
 
 from .geometry import Point3d, compute_surface_normal, get_lambert_char, point_position_wrt_line
+from .light import Light
 
 
 def project(func):
@@ -59,7 +60,8 @@ class Renderer:
     def __init__(self, camera, light_direction_vector, canvas_width, canvas_height):
         self.grid = np.full((canvas_height, canvas_width), " ", dtype="<U1")
         self.camera = camera
-        self.light_direction_vector = light_direction_vector
+        self.light = light_direction_vector if isinstance(light_direction_vector, Light) else Light(light_direction_vector)
+        self.light_direction_vector = self.light.direction
         self.z_buffer = np.full((canvas_height, canvas_width), np.inf, dtype=float)
 
         self.canvas_width = canvas_width
@@ -283,7 +285,7 @@ class Renderer:
             self.color[abs_gy[visible], abs_gx[visible]] = color
         
 
-    def draw_plane(self, v0, v1, v2, v3, char=None, color=None):
+    def draw_plane(self, v0, v1, v2, v3, char=None, color=None, two_sided=False, gamma=True):
         """
         Draw a quadrilateral plane using two triangles with Lambert shading.
 
@@ -297,19 +299,33 @@ class Renderer:
             RGB color ``(r, g, b)`` written to ``self.color``.
         """
         normal = compute_surface_normal(v0, v1, v2)
-        intensity = max(
-            0,
-            np.dot(normal, self.light_direction_vector),
-            np.dot(-normal, self.light_direction_vector),
-        )
+        light_dir = self.light.direction
+        if two_sided:
+            intensity = max(
+                0,
+                np.dot(normal, light_dir),
+                np.dot(-normal, light_dir),
+            )
+        else:
+            intensity = self.light.ambient + (1 - self.light.ambient) * max(0, np.dot(normal, light_dir))
+        intensity = np.clip(intensity, 0, 1)
 
         if char is None and color is None:
             char = get_lambert_char(intensity)
 
+        if color is not None:
+            base_color = np.asarray(color, dtype=float) / 255.0
+            if gamma:
+                base_color = base_color ** 2.2
+            shaded = np.clip(base_color * intensity * self.light.color, 0.0, 1.0)
+            if gamma:
+                shaded **= 1.0 / 2.2
+            color = tuple(int(c) for c in np.clip(np.round(shaded * 255.0), 0, 255).astype(np.uint8))
+
         self.draw_triangle(v0, v1, v2, char=char, color=color)
         self.draw_triangle(v0, v2, v3, char=char, color=color)
 
-    def draw_plane_xy(self, x0, x1, y0, y1, z, char=None, color=None):
+    def draw_plane_xy(self, x0, x1, y0, y1, z, char=None, color=None, two_sided=False, gamma=True):
         """Draw a plane parallel to the XY plane."""
         self.draw_plane(
             Point3d(x0, y0, z),
@@ -317,10 +333,12 @@ class Renderer:
             Point3d(x1, y1, z),
             Point3d(x0, y1, z),
             char,
-            color
+            color,
+            two_sided,
+            gamma,
         )
 
-    def draw_plane_xz(self, x0, x1, z0, z1, y, char=None, color=None):
+    def draw_plane_xz(self, x0, x1, z0, z1, y, char=None, color=None, two_sided=False, gamma=True):
         """Draw a plane parallel to the XZ plane."""
         self.draw_plane(
             Point3d(x0, y, z0),
@@ -328,10 +346,12 @@ class Renderer:
             Point3d(x1, y, z1),
             Point3d(x0, y, z1),
             char,
-            color
+            color,
+            two_sided,
+            gamma,
         )
 
-    def draw_plane_yz(self, y0, y1, z0, z1, x, char=None, color=None):
+    def draw_plane_yz(self, y0, y1, z0, z1, x, char=None, color=None, two_sided=False, gamma=True):
         """Draw a plane parallel to the YZ plane."""
         self.draw_plane(
             Point3d(x, y0, z0),
@@ -339,5 +359,7 @@ class Renderer:
             Point3d(x, y1, z1),
             Point3d(x, y0, z1),
             char,
-            color
+            color,
+            two_sided,
+            gamma,
         )

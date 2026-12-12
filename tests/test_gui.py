@@ -4,7 +4,7 @@ os.environ["SDL_VIDEODRIVER"] = "dummy"
 
 import numpy as np
 import pytest
-import sdl2
+sdl2 = pytest.importorskip("sdl2")
 
 from LiquidRed.camera import Camera
 from LiquidRed.grid import Renderer

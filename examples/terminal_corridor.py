@@ -3,17 +3,22 @@ import time
 
 import numpy as np
 
-from LiquidRed.camera import Camera
+from LiquidRed.camera import Camera, FlyController
 from LiquidRed.events import pressed
 from LiquidRed.grid import Renderer
 
 camera = Camera(z=-1)
+controller = FlyController(camera)
 renderer = Renderer(camera, np.array([0, 0, -1]), 64, 32)
 half_width, half_height = 4, 3
 
+previous_time = time.perf_counter()
+
 while True:
-    now = time.time()
-    camera.update(pressed, now)
+    current_time = time.perf_counter()
+    dt = current_time - previous_time
+    previous_time = current_time
+    controller.update(pressed, dt)
     renderer.clear_grid()
 
     renderer.draw_plane_xz(-half_width, half_width, 0, 30, half_height)

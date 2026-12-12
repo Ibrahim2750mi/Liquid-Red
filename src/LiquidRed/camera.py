@@ -1,4 +1,5 @@
 import numpy as np
+import warnings
 
 from .geometry import Point3d
 
@@ -117,6 +118,8 @@ class Camera:
         - **J** → Jump
         - **Arrow keys** → Look left / right / up / down (sent by :class:`LiquidRed.gui.Window`)
         """
+        warnings.warn("Camera.update() is deprecated. Use FlyController.update() instead.",
+                      DeprecationWarning, stacklevel=2,)
         if self.jump:
             self.y = -(5 * (now - self.jump) - self.gravity / 2 * (now - self.jump) ** 2)
 
@@ -162,3 +165,60 @@ class Camera:
 
         if "j" in pressed and self.jump == 0:
             self.jump = now
+
+
+class FlyController:
+    """
+    Controller that converts keyboard input into time-based camera movement.
+    """
+
+    def __init__(self, camera, speed=6.0, turn_rate=1.8):
+        self.camera = camera
+        self.speed = speed
+        self.turn_rate = turn_rate
+
+    def update(self, keys, dt):
+        """Update camera movement using elapsed time since the previous frame."""
+        camera = self.camera
+
+        # Forward and backward movement
+        if "w" in keys:
+            camera.x += self.speed * dt * np.sin(camera.yaw_angle)
+            camera.z += self.speed * dt * np.cos(camera.yaw_angle)
+
+        if "s" in keys:
+            camera.x -= self.speed * dt * np.sin(camera.yaw_angle)
+            camera.z -= self.speed * dt * np.cos(camera.yaw_angle)
+
+        # Left and right strafing
+        if "a" in keys:
+            camera.x -= self.speed * dt * np.cos(camera.yaw_angle)
+            camera.z += self.speed * dt * np.sin(camera.yaw_angle)
+
+        if "d" in keys:
+            camera.x += self.speed * dt * np.cos(camera.yaw_angle)
+            camera.z -= self.speed * dt * np.sin(camera.yaw_angle)
+
+        # Turning left and right
+        if "," in keys:
+            camera.yaw_angle += self.turn_rate * dt
+
+        if "." in keys:
+            camera.yaw_angle -= self.turn_rate * dt
+
+        if "left" in keys:
+            camera.yaw_angle -= self.turn_rate * dt
+
+        if "right" in keys:
+            camera.yaw_angle += self.turn_rate * dt
+
+        # Looking up and down
+        if "up" in keys:
+            camera.pitch_angle = max(
+                -1.4, camera.pitch_angle - self.turn_rate * dt
+            )
+
+        if "down" in keys:
+            camera.pitch_angle = min(
+                1.4, camera.pitch_angle + self.turn_rate * dt
+            )

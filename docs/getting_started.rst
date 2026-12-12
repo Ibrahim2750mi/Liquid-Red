@@ -17,17 +17,22 @@ Create a renderer, pass it to :class:`LiquidRed.gui.Window`, and present each fr
    import time
    import numpy as np
 
-   from LiquidRed.camera import Camera
+   from LiquidRed.camera import Camera, FlyController
    from LiquidRed.grid import Renderer
    from LiquidRed.gui import Window
 
    camera = Camera(z=-1)
+   controller = FlyController(camera)
+   previous_time = time.perf_counter()
    renderer = Renderer(camera, np.array([0, 0, -1]), 64, 32)
    window = Window(renderer)
 
    try:
        while window.poll():
-           camera.update(window.pressed, time.time())
+           current_time = time.perf_counter()
+           dt = current_time - previous_time
+           previous_time = current_time
+           controller.update(window.pressed, dt)
            renderer.clear_grid()
            renderer.draw_plane_xz(-4, 4, 0, 20, 2)
            window.present()

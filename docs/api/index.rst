@@ -8,5 +8,6 @@ API Reference
    grid
    geometry
    objects
+   mesh
    events
    gui

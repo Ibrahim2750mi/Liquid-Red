@@ -111,6 +111,9 @@ class Window:
     def __init__(self, renderer, title="LiquidRed", scale=0, palette="red", fps=60):
         self.renderer = renderer
         self.pressed = set()
+        self.just_pressed_keys = set()
+        self.just_released_keys = set()
+        self.keymap = _KEYMAP.copy()
         self.lut = make_lut(palette)
         self._frame_time = 1.0 / fps
         self._t0 = time.perf_counter()
@@ -149,22 +152,51 @@ class Window:
             ``False`` once the window was closed or Esc was pressed.
         """
         running = True
+        previous = self.pressed.copy()
         ev = self._event
+
         while sdl2.SDL_PollEvent(ctypes.byref(ev)):
             if ev.type == sdl2.SDL_QUIT:
                 running = False
             elif ev.type == sdl2.SDL_KEYDOWN:
                 if ev.key.keysym.sym == sdl2.SDLK_ESCAPE:
                     running = False
-                key = _KEYMAP.get(ev.key.keysym.sym)
+                key = self.keymap.get(ev.key.keysym.sym)
                 if key:
                     self.pressed.add(key)
             elif ev.type == sdl2.SDL_KEYUP:
-                self.pressed.discard(_KEYMAP.get(ev.key.keysym.sym))
+                self.pressed.discard(self.keymap.get(ev.key.keysym.sym))
             elif ev.type == sdl2.SDL_WINDOWEVENT and ev.window.event == sdl2.SDL_WINDOWEVENT_FOCUS_LOST:
                 self.pressed.clear()  # no stuck keys after alt-tab
+        
+        self.just_pressed_keys = self.pressed - previous
+        self.just_released_keys = previous - self.pressed        
         return running
+    
+    def held(self, key):
+        """Return True if the key is currently held."""
+        return key in self.pressed
 
+
+    def just_pressed(self, key):
+        """Return True if the key was pressed during the current frame."""
+        return key in self.just_pressed_keys
+
+
+    def just_released(self, key):
+        """Return True if the key was released during the current frame."""
+        return key in self.just_released_keys
+
+
+    def bind(self, keycode, name):
+        """Bind an SDL keycode to a public key name."""
+        self.keymap[keycode] = name
+
+
+    def unbind(self, keycode):
+        """Remove an SDL key binding."""
+        self.keymap.pop(keycode, None)
+    
     def to_rgb(self):
         """
         Convert ``renderer.grid`` to an image.

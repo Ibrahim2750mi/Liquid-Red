@@ -1,0 +1,71 @@
+import os
+
+os.environ["SDL_VIDEODRIVER"] = "dummy"
+
+import numpy as np
+import pytest
+import sdl2
+
+from LiquidRed.camera import Camera
+from LiquidRed.grid import Renderer
+from LiquidRed.gui import Window
+
+@pytest.fixture
+def window():
+    camera = Camera()
+    light_direction = np.array([0, 0, -1])
+    renderer = Renderer(camera, light_direction, 20, 20)
+
+    win = Window(renderer)
+    yield win
+    win.close()
+
+def push_key_event(event_type, key):
+    event = sdl2.SDL_Event()
+    event.type = event_type
+    event.key.keysym.sym = key
+
+    sdl2.SDL_PushEvent(event)
+
+def test_just_pressed(window):
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_w)
+
+    window.poll()
+    assert window.held("w")
+    assert window.just_pressed("w")
+    assert not window.just_released("w")
+def test_held_for_multiple_frames(window):
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_w)
+
+    window.poll()
+    assert window.held("w")
+    window.poll()
+    assert window.held("w")
+    assert not window.just_pressed("w")
+
+def test_just_released(window):
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_w)
+    window.poll()
+
+    push_key_event(sdl2.SDL_KEYUP, sdl2.SDLK_w)
+    window.poll()
+    assert not window.held("w")
+    assert window.just_released("w")
+    assert not window.just_pressed("w")
+
+def test_custom_key_binding(window):
+    window.bind(sdl2.SDLK_r, "restart")
+
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_r)
+    window.poll()
+    assert window.held("restart")
+    assert window.just_pressed("restart")
+
+def test_unbind_key(window):
+    window.bind(sdl2.SDLK_r, "restart")
+    window.unbind(sdl2.SDLK_r)
+
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_r)
+    window.poll()
+    
+    assert not window.held("restart")    

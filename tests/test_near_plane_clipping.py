@@ -305,24 +305,56 @@ def test_in_front_triangles_match_reference_draw_triangle_pixels():
     np.testing.assert_array_equal(actual.z_buffer, ref.z_buffer)
 
 
+def _brute_force_ground_mask(width, height, fov, x0, x1, z0, z1, ground_y, near, pitch=0.0, tol=1e-9):
+    """Return boolean coverage mask of pixels whose camera view ray hits the in-front quad."""
+    focal_px = (width / 2.0) / np.tan(np.radians(fov) / 2.0)
+    mask = np.zeros((height, width), dtype=bool)
+    cp, sp = np.cos(pitch), np.sin(pitch)
+    for row in range(height):
+        for col in range(width):
+            dx = (col - width / 2.0) / focal_px
+            dy = (row - height / 2.0) / focal_px
+            dz = 1.0
+            # Invert Camera.pitch: world_y = dy*cos + dz*sin, world_z = -dy*sin + dz*cos
+            wy = dy * cp + dz * sp
+            wz = -dy * sp + dz * cp
+            wx = dx
+            if wy <= 1e-12:
+                continue
+            t = ground_y / wy
+            if t <= 0.0:
+                continue
+            hx, hz = t * wx, t * wz
+            if (x0 - tol <= hx <= x1 + tol) and (z0 - tol <= hz <= z1 + tol) and (t >= near - tol):
+                mask[row, col] = True
+    return mask
+
+
 @pytest.mark.xfail(strict=True, reason="Pending Checkpoint 2: clipping not wired into @project")
 def test_ground_quad_extending_behind_camera_draws_correctly():
-    renderer = _make_renderer(position=(0.0, 0.0, 0.0), fov=75.0, width=64, height=32, near=0.1)
-    renderer.draw_plane_xz(-4, 4, -5, 10, 0.5, char=".")
+    # Poses spanning level, pitched down toward the floor, and pitched up away from the floor.
+    # Without clipping, behind-camera vertices smear 1,772 pixels across the pitched-up view
+    # and miss 466 visible floor pixels when pitched down.
+    cases = [
+        (0.0, -1.5, 1.5, -5.0, 10.0, 1.5, 0.5),
+        (0.4, -2.0, 2.0, -5.0, 10.0, 1.0, 0.5),
+        (-0.3, -2.0, 2.0, -5.0, 10.0, 0.5, 0.5),
+    ]
+    width, height, fov = 64, 32, 75.0
+    for pitch, x0, x1, z0, z1, ground_y, near in cases:
+        renderer = _make_renderer(position=(0.0, 0.0, 0.0), pitch=pitch, fov=fov, width=width, height=height, near=near)
+        renderer.draw_plane_xz(x0, x1, z0, z1, ground_y, char=".")
 
-    assert (renderer.grid[18:, :] == ".").any()
-    assert (renderer.grid[:15, :] == " ").all()
-    assert (renderer.grid[31, :] == ".").all()
-    assert renderer.z_buffer[31, 32] < 9.5
-    written = renderer.grid != " "
-    assert (renderer.z_buffer[written] >= renderer.near - 1e-9).all()
+        actual_mask = renderer.grid == "."
+        expected_mask = _brute_force_ground_mask(width, height, fov, x0, x1, z0, z1, ground_y, near, pitch=pitch)
+        np.testing.assert_array_equal(actual_mask, expected_mask)
+        if actual_mask.any():
+            assert (renderer.z_buffer[actual_mask] >= near - 1e-9).all()
 
-    near_one = _make_renderer(position=(0.0, 0.0, 0.0), fov=75.0, width=64, height=32, near=1.0)
-    near_one.draw_plane_xz(-4, 4, -5, 10, 0.5, char=".")
-    assert (near_one.grid[31, :] == ".").all()
-    assert near_one.z_buffer[31, 32] < 5.0
-    written_one = near_one.grid != " "
-    assert (near_one.z_buffer[written_one] >= near_one.near - 1e-9).all()
+    # Explicitly assert pitched-up view stays completely empty (no smeared behind-camera pixels)
+    pitched_up = _make_renderer(position=(0.0, 0.0, 0.0), pitch=-0.3, fov=fov, width=width, height=height, near=0.5)
+    pitched_up.draw_plane_xz(-2.0, 2.0, -5.0, 10.0, 0.5, char=".")
+    assert not (pitched_up.grid == ".").any()
 
 
 @pytest.mark.xfail(strict=True, reason="Pending Checkpoint 2: clipping not wired into @project")

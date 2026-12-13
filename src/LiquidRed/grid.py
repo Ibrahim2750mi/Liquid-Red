@@ -49,7 +49,104 @@ def interpolate_attribute(attr_a: Any, attr_b: Any, t: float) -> Any:
     ValueError
         If sequence attributes have differing lengths.
     """
-    raise NotImplementedError("Implemented in Checkpoint 2.")
+    if attr_a is None and attr_b is None:
+        return None
+    if isinstance(attr_a, np.ndarray) and isinstance(attr_b, np.ndarray):
+        if attr_a.shape != attr_b.shape:
+            raise ValueError(f"ndarray attribute shapes differ: {attr_a.shape} vs {attr_b.shape}")
+        if not (
+            (np.issubdtype(attr_a.dtype, np.integer) or np.issubdtype(attr_a.dtype, np.floating))
+            and (np.issubdtype(attr_b.dtype, np.integer) or np.issubdtype(attr_b.dtype, np.floating))
+        ):
+            raise TypeError(f"Unsupported ndarray dtypes: {attr_a.dtype} and {attr_b.dtype}")
+        arr_a = np.asarray(attr_a, dtype=float)
+        return arr_a + float(t) * (np.asarray(attr_b, dtype=float) - arr_a)
+    if isinstance(attr_a, (tuple, list)) and isinstance(attr_b, (tuple, list)):
+        seq_type = list if isinstance(attr_a, list) else tuple
+        return seq_type(interpolate_attribute(a, b, t) for a, b in zip(attr_a, attr_b, strict=True))
+    if (
+        isinstance(attr_a, (Real, np.number))
+        and not isinstance(attr_a, (bool, np.bool_))
+        and isinstance(attr_b, (Real, np.number))
+        and not isinstance(attr_b, (bool, np.bool_))
+    ):
+        fa, fb = float(attr_a), float(attr_b)
+        return fa + float(t) * (fb - fa)
+    raise TypeError(f"Unsupported or mismatched attribute types: {type(attr_a).__name__} and {type(attr_b).__name__}")
+
+
+def _intersect_near_edge(
+    s: Point3d,
+    ds: float,
+    e: Point3d,
+    de: float,
+    near: float,
+) -> tuple[Point3d, float, bool]:
+    """Compute canonical near-plane intersection ``(point, t, swapped)`` for edge ``s -> e``."""
+    if (s.z, s.x, s.y) <= (e.z, e.x, e.y):
+        lo, d_lo, hi, d_hi, swapped = s, ds, e, de, False
+    else:
+        lo, d_lo, hi, d_hi, swapped = e, de, s, ds, True
+    t = min(1.0, max(0.0, d_lo / (d_lo - d_hi)))
+    point = Point3d(lo.x + t * (hi.x - lo.x), lo.y + t * (hi.y - lo.y), float(near))
+    return point, t, swapped
+
+
+def _clip_polygon_near(
+    poly: tuple[Point3d, Point3d, Point3d],
+    near: float,
+    attrs: tuple[Any, Any, Any] | None = None,
+) -> list[Any]:
+    """Clip a triangle against ``z >= near`` and optionally interpolate vertex attributes."""
+    near_val = _validate_near(near)
+    if not all(_is_finite_point(p) for p in poly):
+        return []
+    dists = [p.z - near_val for p in poly]
+    if all(d >= 0.0 for d in dists):
+        tri = (poly[0], poly[1], poly[2])
+        return [(tri, tuple(attrs))] if attrs is not None else [tri]
+    if all(d <= 0.0 for d in dists):
+        return []
+
+    out_pts: list[Point3d] = []
+    out_attrs: list[Any] = []
+
+    def _emit_intersection(s: Point3d, ds: float, e: Point3d, de: float, attr_s: Any, attr_e: Any) -> None:
+        pt, t, swapped = _intersect_near_edge(s, ds, e, de, near_val)
+        out_pts.append(pt)
+        if attrs is not None:
+            interp = interpolate_attribute(attr_e, attr_s, t) if swapped else interpolate_attribute(attr_s, attr_e, t)
+            out_attrs.append(interp)
+
+    for i in range(3):
+        j = (i + 1) % 3
+        s, ds = poly[i], dists[i]
+        e, de = poly[j], dists[j]
+        attr_s = attrs[i] if attrs is not None else None
+        attr_e = attrs[j] if attrs is not None else None
+        s_in, e_in = ds >= 0.0, de >= 0.0
+        if s_in and e_in:
+            out_pts.append(e)
+            if attrs is not None:
+                out_attrs.append(attr_e)
+        elif s_in and not e_in:
+            if ds > 0.0:
+                _emit_intersection(s, ds, e, de, attr_s, attr_e)
+        elif not s_in and e_in:
+            if de > 0.0:
+                _emit_intersection(s, ds, e, de, attr_s, attr_e)
+            out_pts.append(e)
+            if attrs is not None:
+                out_attrs.append(attr_e)
+
+    if len(out_pts) < 3:
+        return []
+    if attrs is not None:
+        return [
+            ((out_pts[0], out_pts[i], out_pts[i + 1]), (out_attrs[0], out_attrs[i], out_attrs[i + 1]))
+            for i in range(1, len(out_pts) - 1)
+        ]
+    return [(out_pts[0], out_pts[i], out_pts[i + 1]) for i in range(1, len(out_pts) - 1)]
 
 
 def clip_triangle_near(
@@ -81,8 +178,7 @@ def clip_triangle_near(
     ValueError
         If ``near`` is not a positive finite number.
     """
-    _validate_near(near)
-    raise NotImplementedError("Implemented in Checkpoint 2.")
+    return _clip_polygon_near((v1, v2, v3), near)
 
 
 def clip_triangle_attributes(
@@ -115,10 +211,9 @@ def clip_triangle_attributes(
     ValueError
         If ``near`` is not positive/finite or ``attrs`` does not contain 3 items.
     """
-    _validate_near(near)
-    if len(attrs) != 3:
-        raise ValueError(f"attrs must have 3 items, got {len(attrs)}")
-    raise NotImplementedError("Implemented in Checkpoint 2.")
+    if not isinstance(attrs, (tuple, list)) or len(attrs) != 3:
+        raise ValueError(f"attrs must be a tuple or list of 3 items, got {attrs!r}")
+    return _clip_polygon_near((v1, v2, v3), near, attrs=tuple(attrs))
 
 
 def project(func):

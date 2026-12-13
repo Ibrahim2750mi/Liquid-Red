@@ -55,6 +55,8 @@ class Renderer:
         ``grid`` via a single masked assignment when ``color=`` is provided.
     z_buffer : np.ndarray
         Depth buffer storing nearest z-values per pixel.
+    overlay_mask : np.ndarray or None
+        Boolean array marking HUD pixels, or ``None`` before the overlay pass.
     """
 
     def __init__(self, camera, light_direction_vector, canvas_width, canvas_height):
@@ -68,10 +70,11 @@ class Renderer:
         self.canvas_height = canvas_height
 
         self.color = np.zeros((canvas_height, canvas_width, 3), dtype=np.uint8)
+        self.overlay_mask = None
 
     def clear_grid(self, background=(0,0,0)):
         """
-        Clear the rendering grid, reset the z-buffer, and fill ``color``.
+        End the overlay pass, clear the grid, reset the z-buffer, and fill ``color``.
 
         Parameters
         ----------
@@ -81,6 +84,84 @@ class Renderer:
         self.grid[:] = " "
         self.z_buffer[:] = np.inf
         self.color[:] = background
+        self.overlay_mask = None
+
+    def begin_overlay(self):
+        """
+        Start drawing the HUD over the finished 3D scene.
+
+        Notes
+        -----
+        Depth tests and depth writes are disabled until ``clear_grid()``.
+        Overlay coordinates count pixels right and down from the top left.
+        Later shapes cover earlier shapes, even when the new color is black.
+        """
+        if self.overlay_mask is None:
+            self.overlay_mask = np.zeros(self.grid.shape, dtype=bool)
+
+    def draw_rect(self, x, y, w, h, color):
+        """
+        Fill the visible part of a screen rectangle, starting the overlay if needed.
+
+        Parameters
+        ----------
+        x, y : int
+            Top-left pixel of the rectangle.
+        w, h : int
+            Width and height in pixels. Nonpositive sizes draw nothing.
+        color : tuple of int
+            RGB fill color.
+        """
+        left = max(0, x)
+        top = max(0, y)
+        right = min(self.canvas_width, x + w)
+        bottom = min(self.canvas_height, y + h)
+        if left >= right or top >= bottom:
+            return
+
+        self.begin_overlay()
+        self.color[top:bottom, left:right] = color
+        self.overlay_mask[top:bottom, left:right] = True
+
+    def draw_bar(self, x, y, w, h, value, color, background):
+        """
+        Draw a horizontal bar that fills from left to right.
+
+        Parameters
+        ----------
+        x, y : int
+            Top-left pixel of the bar.
+        w, h : int
+            Full width and height in pixels before clipping.
+        value : float
+            Fraction filled, clamped to [0, 1] and rounded down to whole pixels.
+        color, background : tuple of int
+            RGB colors of the filled and empty portions.
+        """
+        filled = int(w * min(1, max(0, value)))
+        self.draw_rect(x, y, filled, h, color)
+        self.draw_rect(x + filled, y, w - filled, h, background)
+
+    def draw_panel(self, x, y, w, h, color, border=None):
+        """
+        Draw a filled screen panel with an optional one-pixel border.
+
+        Parameters
+        ----------
+        x, y : int
+            Top-left pixel of the panel.
+        w, h : int
+            Width and height in pixels, including the border.
+        color : tuple of int
+            RGB interior color.
+        border : tuple of int, optional
+            RGB color along the inside edge of the original panel.
+        """
+        if border is None:
+            self.draw_rect(x, y, w, h, color)
+        else:
+            self.draw_rect(x, y, w, h, border)
+            self.draw_rect(x + 1, y + 1, w - 2, h - 2, color)
 
     def show_grid(self):
         """
@@ -154,6 +235,9 @@ class Renderer:
         bool
             True if the point is visible.
         """
+        if self.overlay_mask is not None:
+            return np.ones_like(zi, dtype=bool)
+
         visible = (zi < self.z_buffer[yi, xi]) | (char == "#")
         self.z_buffer[yi[visible], xi[visible]] = zi[visible]
 

@@ -68,4 +68,21 @@ def test_unbind_key(window):
     push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_r)
     window.poll()
     
-    assert not window.held("restart")    
+    assert not window.held("restart")
+
+
+def test_overlay_preserves_palette_outside_hud(window):
+    renderer = window.renderer
+    renderer.grid[:] = "@"
+    scene = window.to_rgb()
+    renderer.begin_overlay()
+    renderer.draw_bar(1, 2, 8, 3, 0.5, (0, 255, 120), (0, 0, 0))
+
+    expected = scene.copy()
+    expected[2:5, 1:5] = (0, 255, 120)
+    expected[2:5, 5:9] = (0, 0, 0)
+    np.testing.assert_array_equal(window.to_rgb(), expected)
+
+    renderer.clear_grid()
+    renderer.grid[:] = "@"
+    np.testing.assert_array_equal(window.to_rgb(), scene)

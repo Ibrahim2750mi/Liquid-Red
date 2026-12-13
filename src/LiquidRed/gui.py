@@ -199,7 +199,7 @@ class Window:
     
     def to_rgb(self):
         """
-        Convert ``renderer.grid`` to an image.
+        Convert ``renderer.grid`` to an image and apply any RGB overlay.
 
         Returns
         -------
@@ -208,7 +208,11 @@ class Window:
         """
         # '<U1' stores one uint32 code point per cell, so a view gives the ordinals without a copy
         codes = self.renderer.grid.view(np.uint32)
-        return self.lut[np.minimum(codes, 127)]
+        rgb = self.lut[np.minimum(codes, 127)]
+        mask = self.renderer.overlay_mask
+        if mask is not None:
+            rgb[mask] = self.renderer.color[mask]
+        return rgb
 
     def present(self):
         """

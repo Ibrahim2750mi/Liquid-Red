@@ -1,3 +1,4 @@
+import io
 from dataclasses import FrozenInstanceError, is_dataclass
 
 import numpy as np
@@ -273,3 +274,123 @@ def test_invalid_resolution(factory, segments):
 
 def test_numpy_scalar_dimensions_and_resolution():
     assert Mesh.cylinder(np.float64(2), np.int64(4), np.int64(8)).faces.shape == (32, 3)
+
+
+def test_from_obj_single_triangle_and_path(tmp_path):
+    obj = """
+    # simple triangle
+    v 0 0 0
+    v 1 0 0
+    v 0 2 0
+    f 1 2 3
+    """
+    mesh = Mesh.from_obj(io.StringIO(obj))
+    assert mesh.vertices.shape == (3, 3)
+    assert mesh.faces.shape == (1, 3)
+    np.testing.assert_allclose(mesh.vertices, [[0, 0, 0], [1, 0, 0], [0, -2, 0]])
+    np.testing.assert_array_equal(mesh.faces, [[0, 2, 1]])
+    assert mesh.normals is None
+
+    path = tmp_path / "tri.obj"
+    path.write_text(obj, encoding="utf-8")
+    from_path = Mesh.from_obj(path, scale=2.0, flip_y=False)
+    np.testing.assert_allclose(from_path.vertices, [[0, 0, 0], [2, 0, 0], [0, 4, 0]])
+    np.testing.assert_array_equal(from_path.faces, [[0, 1, 2]])
+
+
+def test_from_obj_quad_becomes_two_triangles():
+    obj = """
+    v 0 0 0
+    v 1 0 0
+    v 1 1 0
+    v 0 1 0
+    f 1 2 3 4
+    """
+    mesh = Mesh.from_obj(io.StringIO(obj), flip_y=False)
+    assert mesh.faces.shape == (2, 3)
+    np.testing.assert_array_equal(mesh.faces, [[0, 1, 2], [0, 2, 3]])
+
+
+def test_from_obj_negative_indices_and_all_face_formats():
+    obj = """
+    mtllib mat.mtl
+    o Test
+    g Group
+    s off
+    usemtl Mat
+    v 0 0 0 # inline comment
+    v 1 0 0
+    v 0 1 0
+    vt 0.0 0.0
+    vn 0 0 1
+    vn 0 1 0
+    f 1 2 3
+    f 1/1 2/1 3/1
+    f 1//1 2//1 3//1
+    f -3/1/-2 -2/1/-1 -1/1/-2
+    """
+    mesh = Mesh.from_obj(io.StringIO(obj))
+    assert mesh.vertices.shape == (3, 3)
+    assert mesh.faces.shape == (4, 3)
+    for row in mesh.faces:
+        assert set(row.tolist()) == {0, 1, 2}
+    assert mesh.normals is not None
+    assert mesh.normals.shape == (3, 3)
+    np.testing.assert_allclose(mesh.normals[0], [0, 0, 1])
+    np.testing.assert_allclose(mesh.normals[1], [0, -1 / np.sqrt(2), 1 / np.sqrt(2)])
+
+
+def test_from_obj_cube_has_8_vertices_12_faces_and_outward_normals():
+    cube_obj = """
+    v -1 -1 -1
+    v  1 -1 -1
+    v  1  1 -1
+    v -1  1 -1
+    v -1 -1  1
+    v  1 -1  1
+    v  1  1  1
+    v -1  1  1
+    f 1 4 3 2
+    f 5 6 7 8
+    f 1 2 6 5
+    f 3 4 8 7
+    f 1 5 8 4
+    f 2 3 7 6
+    """
+    mesh = Mesh.from_obj(io.StringIO(cube_obj))
+    assert mesh.vertices.shape == (8, 3)
+    assert mesh.faces.shape == (12, 3)
+    centres = mesh.vertices[mesh.faces].mean(axis=1) - mesh.vertices.mean(axis=0)
+    assert np.all(np.einsum("ij,ij->i", mesh.face_normals, centres) > 0)
+
+
+@pytest.mark.parametrize(
+    "bad_obj, expected_line",
+    [
+        ("v 1 2\n", "Line 1"),
+        ("v 1 two 3\n", "Line 1"),
+        ("v 0 0 0\nvn 1 2\n", "Line 2"),
+        ("v 0 0 0\nv 1 0 0\nf 1 2\n", "Line 3"),
+        ("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 0 2 3\n", "Line 4"),
+        ("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 4\n", "Line 4"),
+        ("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1// 2 3\n", "Line 4"),
+    ],
+)
+def test_from_obj_malformed_lines_report_line_number(bad_obj, expected_line):
+    with pytest.raises(ValueError, match=expected_line):
+        Mesh.from_obj(io.StringIO(bad_obj))
+
+
+def test_from_obj_skips_unknown_lines_and_extra_vertex_components():
+    obj = """
+    l 1 2
+    vp 0.5 0.5
+    v 1 2 3 1.0
+    v 4 5 6 0.2 0.4 0.6
+    v 7 8 9
+    l 1 3
+    f 1 2 3
+    """
+    mesh = Mesh.from_obj(io.StringIO(obj), flip_y=False)
+    np.testing.assert_allclose(mesh.vertices, [[1, 2, 3], [4, 5, 6], [7, 8, 9]])
+    np.testing.assert_array_equal(mesh.faces, [[0, 1, 2]])

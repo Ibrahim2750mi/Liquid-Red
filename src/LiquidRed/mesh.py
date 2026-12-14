@@ -1,5 +1,6 @@
 """Validated indexed triangle meshes and origin-centred primitive shapes."""
 
+import os
 from dataclasses import dataclass, field
 from numbers import Integral, Real
 
@@ -55,6 +56,19 @@ def _unit_vectors(vectors):
     scaled = _scaled_vectors(vectors)
     lengths = np.linalg.norm(scaled, axis=1, keepdims=True)
     return np.divide(scaled, lengths, out=np.zeros_like(scaled), where=lengths != 0)
+
+
+def _resolve_index(token, count, line_no, kind):
+    try:
+        idx = int(token)
+    except ValueError as err:
+        raise ValueError(f"Line {line_no}: invalid {kind} index {token!r}") from err
+    if idx == 0:
+        raise ValueError(f"Line {line_no}: {kind} index cannot be 0")
+    resolved = idx - 1 if idx > 0 else count + idx
+    if resolved < 0 or resolved >= count:
+        raise ValueError(f"Line {line_no}: {kind} index {idx} out of range")
+    return resolved
 
 
 @dataclass(frozen=True, eq=False)
@@ -382,3 +396,106 @@ class Mesh:
                 )
             faces.append([last_ring + current, bottom, last_ring + following])
         return cls(vertices, faces)
+    
+    @classmethod
+    def from_obj(cls, path_or_file, scale=1.0, flip_y=True):
+        """
+        Load a Wavefront OBJ model into a ``Mesh``.
+
+        Parameters
+        ----------
+        path_or_file : str, os.PathLike, or file-like
+            Path to an ``.obj`` file or an open text stream yielding lines.
+        scale : float, optional
+            Finite positive uniform scale factor applied to vertex positions.
+        flip_y : bool, optional
+            If True (default), negate the y axis (OBJ y-up to LiquidRed
+            y-down) and reverse face winding to preserve outward normals.
+
+        Returns
+        -------
+        Mesh
+            Loaded mesh with indexed vertices, triangulated faces, and
+            averaged per-vertex normals if ``vn`` indices are referenced.
+
+        Raises
+        ------
+        ValueError
+            If ``scale`` is invalid or any OBJ line is malformed (with the
+            1-based line number in the message).
+        """
+        scale = _positive_dimension(scale, "scale")
+        vertices = []
+        normals = []
+        faces = []
+        normal_sums = {}
+
+        if isinstance(path_or_file, (str, os.PathLike)):
+            with open(path_or_file, encoding="utf-8") as f:
+                lines = f.readlines()
+        else:
+            lines = path_or_file.readlines()
+
+        for line_no, raw in enumerate(lines, start=1):
+            line = raw.split("#", 1)[0].split()
+            if not line:
+                continue
+            decide = line[0]
+            if decide == "v":
+                if len(line) < 4:
+                    raise ValueError(f"Line {line_no}: vertex must contain at least 3 coordinates")
+                try:
+                    x, y, z = float(line[1]), float(line[2]), float(line[3])
+                except ValueError as err:
+                    raise ValueError(f"Line {line_no}: invalid float in vertex") from err
+                if flip_y:
+                    y = -y
+                vertices.append((scale * x, scale * y, scale * z))
+            elif decide == "vn":
+                if len(line) != 4:
+                    raise ValueError(f"Line {line_no}: normal must contain 3 numbers")
+                try:
+                    nx, ny, nz = float(line[1]), float(line[2]), float(line[3])
+                except ValueError as err:
+                    raise ValueError(f"Line {line_no}: invalid float in normal") from err
+                if flip_y:
+                    ny = -ny
+                normals.append((nx, ny, nz))
+            elif decide == "f":
+                if len(line) < 4:
+                    raise ValueError(f"Line {line_no}: face must contain at least 3 vertices")
+                face_v = []
+                for token in line[1:]:
+                    parts = token.split("/")
+                    if (
+                        len(parts) > 3 or not parts[0] or (len(parts) == 2 and not parts[1]) or (len(parts) == 3 and not parts[1] and not parts[2])):
+                        raise ValueError(f"Line {line_no}: malformed face entry")
+
+                    v_idx = _resolve_index(parts[0], len(vertices), line_no, "vertex")
+                    face_v.append(v_idx)
+
+                    if len(parts) == 3 and parts[2]:
+                        vn_idx = _resolve_index(parts[2], len(normals), line_no, "normal")
+                        if v_idx not in normal_sums:
+                            normal_sums[v_idx] = np.zeros(3, dtype=np.float64)
+                        normal_sums[v_idx] += normals[vn_idx]
+
+                for k in range(1, len(face_v) - 1):
+                    if flip_y:
+                        faces.append([face_v[0], face_v[k + 1], face_v[k]])
+                    else:
+                        faces.append([face_v[0], face_v[k], face_v[k + 1]])
+
+        verts_arr = np.array(vertices, dtype=np.float64) if vertices else np.empty((0, 3), dtype=np.float64)
+        faces_arr = np.array(faces, dtype=np.intp) if faces else np.empty((0, 3), dtype=np.intp)
+
+        if normal_sums:
+            raw_normals = np.zeros((len(vertices), 3), dtype=np.float64)
+            for v_idx, vec in normal_sums.items():
+                raw_normals[v_idx] = vec
+            normals_arr = _unit_vectors(raw_normals)
+        else:
+            normals_arr = None
+
+        return cls(verts_arr, faces_arr, normals=normals_arr)
+        

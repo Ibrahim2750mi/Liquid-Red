@@ -23,6 +23,7 @@ Features
 --------
 
 - Perspective projection with configurable horizontal FOV
+- Camera near-plane triangle clipping (``Renderer.near``)
 - Z-buffer for correct depth ordering
 - Barycentric triangle rasterization
 - SDL2 GUI window with red or grayscale palettes

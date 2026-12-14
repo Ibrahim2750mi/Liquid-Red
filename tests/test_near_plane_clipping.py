@@ -12,6 +12,7 @@ from LiquidRed.grid import (
     clip_triangle_attributes,
     clip_triangle_near,
     interpolate_attribute,
+    project,
 )
 from LiquidRed.objects import Cube
 
@@ -574,7 +575,6 @@ def test_clip_triangle_seeded_fuzz_invariants():
                 _assert_attrs_match_barycentric(q_weights, interp_s, interp_uv, interp_rgb, scalars, uvs, colors)
 
 
-@pytest.mark.xfail(strict=True, reason="Pending Checkpoint 2: project_3d clamp removal pending")
 def test_project_3d_and_plot_point_behavior_for_z_le_zero():
     renderer = _make_renderer(position=(0.0, 0.0, 0.0), fov=90.0, width=64, height=32)
     focal_px = (renderer.canvas_width / 2.0) / np.tan(np.radians(90.0) / 2.0)
@@ -638,7 +638,6 @@ def _brute_force_ground_mask(width, height, fov, x0, x1, z0, z1, ground_y, near,
     return mask
 
 
-@pytest.mark.xfail(strict=True, reason="Pending Checkpoint 2: clipping not wired into @project")
 def test_ground_quad_extending_behind_camera_draws_correctly():
     # Poses spanning level, pitched down toward the floor, and pitched up away from the floor.
     # Without clipping, behind-camera vertices smear 1,772 pixels across the pitched-up view
@@ -665,7 +664,6 @@ def test_ground_quad_extending_behind_camera_draws_correctly():
     assert not (pitched_up.grid == ".").any()
 
 
-@pytest.mark.xfail(strict=True, reason="Pending Checkpoint 2: clipping not wired into @project")
 def test_walking_camera_through_cube_and_wall_no_full_screen_artifacts():
     cube = Cube(4.0, cx=0.0, cy=0.0, cz=2.0)
     for cam_z in (-2.0, 0.0, 1.95, 2.0, 3.95, 4.5):
@@ -680,9 +678,133 @@ def test_walking_camera_through_cube_and_wall_no_full_screen_artifacts():
             assert (renderer.z_buffer[written] >= renderer.near - 1e-9).all()
 
 
-@pytest.mark.xfail(strict=True, reason="Pending Checkpoint 2: draw_line behind-near guard pending")
 def test_draw_line_skips_endpoint_behind_near():
     renderer = _make_renderer(position=(0.0, 0.0, 0.0), fov=75.0, width=64, height=32, near=0.1)
     renderer.draw_line(Point3d(-1.0, 0.0, -1.0), Point3d(1.0, 0.0, 3.0), char="@", color=(255, 0, 0))
     assert (renderer.grid == " ").all()
     assert not renderer.color.any()
+
+
+def test_project_decorator_forwards_extra_args_and_kwargs():
+    class ProbeRenderer(Renderer):
+        def __init__(self, cam, light, w, h, near=0.1):
+            super().__init__(cam, light, w, h, near=near)
+            self.tri_calls = []
+            self.line_calls = []
+
+        @project
+        def draw_triangle(self, v1, v2, v3, char=None, color=None, cull="none"):
+            self.tri_calls.append(((v1, v2, v3), char, color, cull))
+
+        @project
+        def draw_line(self, v1, v2, char=None, color=None, tag=None):
+            self.line_calls.append(((v1, v2), char, color, tag))
+
+    renderer = ProbeRenderer(Camera(position=(0.0, 0.0, 0.0), fov=75.0), np.array([0.0, 0.0, -1.0]), 64, 48, near=0.5)
+
+    # Fast path (all vertices in front of near)
+    renderer.draw_triangle(
+        Point3d(-1.0, 1.0, 2.0), Point3d(1.0, 1.0, 2.0), Point3d(0.0, -1.0, 2.0), "+", (10, 20, 30), cull="back"
+    )
+    assert len(renderer.tri_calls) == 1
+    assert renderer.tri_calls[0][1:] == ("+", (10, 20, 30), "back")
+
+    # Clipped path yielding 2 fan sub-triangles (keyword-passed vertices + cull kwarg)
+    renderer.tri_calls.clear()
+    renderer.draw_triangle(
+        v1=Point3d(-1.0, 1.0, 2.0),
+        v2=Point3d(1.0, 1.0, 2.0),
+        v3=Point3d(0.0, -1.0, -1.0),
+        char="*",
+        color=(40, 50, 60),
+        cull="front",
+    )
+    assert len(renderer.tri_calls) == 2
+    for call in renderer.tri_calls:
+        assert call[1:] == ("*", (40, 50, 60), "front")
+
+    # draw_line fast path + skip guard forwarding
+    renderer.draw_line(Point3d(-1.0, 0.0, 2.0), Point3d(1.0, 0.0, 2.0), char="-", color=(1, 2, 3), tag="visible")
+    renderer.draw_line(Point3d(-1.0, 0.0, 0.2), Point3d(1.0, 0.0, 2.0), char="-", tag="clipped")
+    assert len(renderer.line_calls) == 1
+    assert renderer.line_calls[0][1:] == ("-", (1, 2, 3), "visible")
+
+
+def test_project_projects_shared_clipped_vertex_once(monkeypatch):
+    renderer = _make_renderer(position=(0.0, 0.0, 0.0), fov=75.0, width=64, height=48, near=0.5)
+    projected_points = []
+    orig_project_3d = renderer.project_3d
+
+    def spying_project_3d(point):
+        projected_points.append((point.x, point.y, point.z))
+        return orig_project_3d(point)
+
+    monkeypatch.setattr(renderer, "project_3d", spying_project_3d)
+    # 1 vertex behind near -> quad -> 2 fan triangles sharing 2 vertices (4 unique vertices total)
+    renderer.draw_triangle(Point3d(-1.0, 1.0, 2.0), Point3d(1.0, 1.0, 2.0), Point3d(0.0, -1.0, -1.0), char="#")
+    assert len(projected_points) == 4
+
+
+def _brute_force_ground_mask_pose(width, height, fov, cam_pos, yaw, pitch, x0, x1, z0, z1, ground_y, near, tol=1e-9):
+    """Return (strict_interior_mask, outer_allowed_mask) for a horizontal ground quad."""
+    focal_px = (width / 2.0) / np.tan(np.radians(fov) / 2.0)
+    interior = np.zeros((height, width), dtype=bool)
+    allowed = np.zeros((height, width), dtype=bool)
+    cp, sp = np.cos(pitch), np.sin(pitch)
+    cy, sy = np.cos(yaw), np.sin(yaw)
+    cx0, cy0, cz0 = cam_pos
+    for row in range(height):
+        for col in range(width):
+            dx_c = (col - width / 2.0) / focal_px
+            dy_c = (row - height / 2.0) / focal_px
+            dz_c = 1.0
+            # Invert Camera.pitch then Camera.yaw
+            wy1 = dy_c * cp + dz_c * sp
+            wz1 = -dy_c * sp + dz_c * cp
+            wx1 = dx_c
+            wx = wx1 * cy + wz1 * sy
+            wy = wy1
+            wz = -wx1 * sy + wz1 * cy
+            if abs(wy) <= 1e-12:
+                continue
+            t = (ground_y - cy0) / wy
+            if t <= 0.0:
+                continue
+            hx, hz = cx0 + t * wx, cz0 + t * wz
+            in_strict = (x0 + 0.05 <= hx <= x1 - 0.05) and (z0 + 0.05 <= hz <= z1 - 0.05) and (t >= near + 0.02)
+            in_allowed = (x0 - tol <= hx <= x1 + tol) and (z0 - tol <= hz <= z1 + tol) and (t >= near - tol)
+            if in_strict:
+                interior[row, col] = True
+            if in_allowed:
+                allowed[row, col] = True
+    return interior, allowed
+
+
+@pytest.mark.parametrize(
+    "label,pos,yaw,pitch,x0,x1,z0,z1,ground_y,near",
+    [
+        # Camera completely outside/in front of quad (no clipping)
+        ("outside", (0.0, 0.0, -4.0), 0.15, 0.25, -2.5, 2.5, 1.0, 7.0, 1.5, 0.5),
+        # Camera straddling quad edge obliquely across the shared diagonal v0->v2
+        ("straddling_diagonal", (-1.0, 0.0, 0.0), 0.45, 0.25, -3.0, 3.0, -3.0, 3.0, 1.5, 0.5),
+        # Camera directly above interior of quad looking down-right across the diagonal
+        ("inside_quad", (0.2, 0.0, 0.1), -0.6, 0.35, -4.0, 4.0, -4.0, 4.0, 1.2, 0.5),
+    ],
+)
+def test_draw_plane_shared_diagonal_has_no_cracks_after_clipping(
+    label, pos, yaw, pitch, x0, x1, z0, z1, ground_y, near
+):
+    width, height, fov = 80, 48, 75.0
+    renderer = _make_renderer(position=pos, yaw=yaw, pitch=pitch, fov=fov, width=width, height=height, near=near)
+    renderer.draw_plane_xz(x0, x1, z0, z1, ground_y, char=".")
+
+    actual_mask = renderer.grid == "."
+    interior_mask, allowed_mask = _brute_force_ground_mask_pose(
+        width, height, fov, pos, yaw, pitch, x0, x1, z0, z1, ground_y, near, tol=0.05
+    )
+    assert interior_mask.any(), f"{label}: test setup should put interior plane pixels in view"
+    # Every interior pixel (including right across the shared diagonal) must be filled: zero cracks
+    assert actual_mask[interior_mask].all(), f"{label}: found crack(s) in draw_plane_xz shared diagonal / interior"
+    # No pixels outside the in-front quad may be drawn
+    assert not (actual_mask & ~allowed_mask).any(), f"{label}: found smeared pixels outside clipped quad"
+    assert (renderer.z_buffer[actual_mask] >= near - 1e-9).all()

@@ -199,19 +199,28 @@ class Window:
     
     def to_rgb(self):
         """
-        Convert ``renderer.grid`` to an image and apply any RGB overlay.
+        Combine visible RGB pixels with the window palette for character draws.
 
         Returns
         -------
         np.ndarray
             ``(height, width, 3)`` uint8 array.
         """
+        color = getattr(self.renderer, "color", None)
+        mask = getattr(self.renderer, "color_mask", None)
+        if color is not None and (mask is None or mask.all()):
+            return color.copy()
+
         # '<U1' stores one uint32 code point per cell, so a view gives the ordinals without a copy
         codes = self.renderer.grid.view(np.uint32)
-        rgb = self.lut[np.minimum(codes, 127)]
-        mask = self.renderer.overlay_mask
-        if mask is not None:
-            rgb[mask] = self.renderer.color[mask]
+        if color is None:
+            return self.lut[np.minimum(codes, 127)]
+
+        rgb = color.copy()
+        palette = ~mask
+        if not self.lut[ord(" ")].any():
+            palette &= codes != ord(" ")
+        rgb[palette] = self.lut[np.minimum(codes[palette], 127)]
         return rgb
 
     def present(self):

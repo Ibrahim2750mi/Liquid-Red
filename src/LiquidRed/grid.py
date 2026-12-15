@@ -1,3 +1,6 @@
+import os
+import sys
+
 import numpy as np
 
 from .geometry import Point3d, compute_surface_normal, get_lambert_char, point_position_wrt_line
@@ -53,6 +56,8 @@ class Renderer:
         3D ``uint8`` RGB buffer of shape ``(canvas_height, canvas_width, 3)``
         (``H * W * 3`` bytes, e.g. 62,208 bytes at 192x108). Written alongside
         ``grid`` via a single masked assignment when ``color=`` is provided.
+    color_mask : np.ndarray
+        Pixels explicitly drawn in RGB, including black, that override the palette.
     z_buffer : np.ndarray
         Depth buffer storing nearest z-values per pixel.
     overlay_mask : np.ndarray or None
@@ -62,7 +67,9 @@ class Renderer:
     def __init__(self, camera, light_direction_vector, canvas_width, canvas_height):
         self.grid = np.full((canvas_height, canvas_width), " ", dtype="<U1")
         self.camera = camera
-        self.light = light_direction_vector if isinstance(light_direction_vector, Light) else Light(light_direction_vector)
+        self.light = (
+            light_direction_vector if isinstance(light_direction_vector, Light) else Light(light_direction_vector)
+        )
         self.light_direction_vector = self.light.direction
         self.z_buffer = np.full((canvas_height, canvas_width), np.inf, dtype=float)
 
@@ -70,20 +77,23 @@ class Renderer:
         self.canvas_height = canvas_height
 
         self.color = np.zeros((canvas_height, canvas_width, 3), dtype=np.uint8)
+        self.color_mask = np.zeros(self.grid.shape, dtype=bool)
         self.overlay_mask = None
 
-    def clear_grid(self, background=(0,0,0)):
+    def clear_grid(self, background=None):
         """
         End the overlay pass, clear the grid, reset the z-buffer, and fill ``color``.
 
         Parameters
         ----------
         background : tuple of int, optional
-            RGB fill value ``(r, g, b)`` for ``color``. Defaults to ``(0, 0, 0)``.
+            RGB fill value. Omit to clear to black and allow the window's
+            palette to supply its own background.
         """
         self.grid[:] = " "
         self.z_buffer[:] = np.inf
-        self.color[:] = background
+        self.color[:] = 0 if background is None else background
+        self.color_mask.fill(background is not None)
         self.overlay_mask = None
 
     def begin_overlay(self):
@@ -121,6 +131,7 @@ class Renderer:
 
         self.begin_overlay()
         self.color[top:bottom, left:right] = color
+        self.color_mask[top:bottom, left:right] = True
         self.overlay_mask[top:bottom, left:right] = True
 
     def draw_bar(self, x, y, w, h, value, color, background):
@@ -163,20 +174,68 @@ class Renderer:
             self.draw_rect(x, y, w, h, border)
             self.draw_rect(x + 1, y + 1, w - 2, h - 2, color)
 
-    def show_grid(self):
+    def to_image(self):
         """
-        Render the grid to the terminal.
+        Capture the RGB buffer without creating a window or importing SDL.
+
+        Returns
+        -------
+        np.ndarray
+            Independent ``uint8`` snapshot of shape ``(height, width, 3)``.
+            Character-only draws have no RGB value of their own.
         """
-        lines = []
-        width = 2 * self.canvas_width + 3
-        lines.append("-" * width)
+        return self.color.copy()
 
-        for row in self.grid:
-            lines.append("| " + " ".join(row) + " |")
+    def _rgb_rows(self, truecolor):
+        """Yield luminance glyphs, optionally wrapped in 24-bit foreground escapes."""
+        ramp = np.array(list(" .:-=+*#%@"))
+        luminance = self.color @ np.array([0.2126, 0.7152, 0.0722])
+        indices = np.rint(luminance * (len(ramp) - 1) / 255).astype(int)
+        rows = ramp[indices]
+        characters = (self.grid != " ") & ~self.color_mask
+        rows[characters] = self.grid[characters]
+        for y, row in enumerate(rows):
+            if not truecolor:
+                yield " ".join(row)
+                continue
+            cells = []
+            for x, glyph in enumerate(row):
+                if characters[y, x]:
+                    cells.append("\033[0m" + glyph)
+                else:
+                    r, g, b = self.color[y, x]
+                    cells.append(f"\033[38;2;{r};{g};{b}m{glyph}")
+            yield " ".join(cells) + "\033[0m"
 
-        lines.append("-" * width)
+    def show_grid(self, color=False):
+        """
+        Print the character grid or a luminance-based view of the RGB buffer.
 
-        print("\033[H", end="")  # reset cursor
+        Parameters
+        ----------
+        color : bool, optional
+            Request 24-bit foreground colors. Unsupported terminals, redirected
+            output and a nonempty ``NO_COLOR`` use monochrome glyphs.
+        """
+        term = os.environ.get("TERM", "").lower()
+        interactive = sys.stdout.isatty() and term != "dumb"
+        if color:
+            truecolor = interactive and not os.environ.get("NO_COLOR") and (
+                os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
+                or term.endswith("-direct")
+                or "WT_SESSION" in os.environ
+            )
+            rows = self._rgb_rows(truecolor)
+        else:
+            rows = (" ".join(row) for row in self.grid)
+
+        border = "-" * (2 * self.canvas_width + 3)
+        lines = [border]
+        lines.extend(f"| {row} |" for row in rows)
+        lines.append(border)
+
+        if interactive:
+            print("\033[H", end="")  # reset cursor
         print("\n".join(lines))
 
     @property
@@ -281,6 +340,14 @@ class Renderer:
 
         return Point3d(p.x, p.y, p.z)
 
+    def _write_pixels(self, y, x, char, color):
+        """Record the visible pixels and which source supplies their display color."""
+        if char is not None:
+            self.grid[y, x] = char
+        if color is not None:
+            self.color[y, x] = color
+        self.color_mask[y, x] = color is not None
+
     @project
     def draw_line(self, v1, v2, char=None, color=None):
         """
@@ -306,10 +373,7 @@ class Renderer:
             if self.is_in_bounds(int(v1.x), int(v1.y)):
                 visible = self.is_visible(np.array([int(v1.x)]), np.array([int(v1.y)]), np.array([v1.z]))
                 if visible[0]:
-                    if char is not None:
-                        self.grid[int(v1.y), int(v1.x)] = char
-                    if color is not None:
-                        self.color[int(v1.y), int(v1.x)] = color
+                    self._write_pixels(int(v1.y), int(v1.x), char, color)
             return
 
         t = np.arange(steps + 1) / steps
@@ -320,10 +384,7 @@ class Renderer:
         in_bounds = self.is_in_bounds(xi, yi)
         xi, yi, zi = xi[in_bounds], yi[in_bounds], zi[in_bounds]
         visible = self.is_visible(xi, yi, zi)
-        if char is not None:
-            self.grid[yi[visible], xi[visible]] = char
-        if color is not None:
-            self.color[yi[visible], xi[visible]] = color
+        self._write_pixels(yi[visible], xi[visible], char, color)
 
     @project
     def draw_triangle(self, v1, v2, v3, char=None, color=None):
@@ -374,10 +435,7 @@ class Renderer:
         if char is None and color is None:
             char="#"
         visible = self.is_visible(abs_gx, abs_gy, abs_z, char or "+")
-        if char is not None:
-            self.grid[abs_gy[visible], abs_gx[visible]] = char
-        if color is not None:
-            self.color[abs_gy[visible], abs_gx[visible]] = color
+        self._write_pixels(abs_gy[visible], abs_gx[visible], char, color)
         
 
     def draw_plane(self, v0, v1, v2, v3, char=None, color=None, two_sided=False, gamma=True):

@@ -1,14 +1,18 @@
+# ruff: noqa: I001
 import os
-
-os.environ["SDL_VIDEODRIVER"] = "dummy"
+from unittest.mock import patch
 
 import numpy as np
 import pytest
+
+os.environ["SDL_VIDEODRIVER"] = "dummy"
+
 sdl2 = pytest.importorskip("sdl2")
 
-from LiquidRed.camera import Camera
-from LiquidRed.grid import Renderer
-from LiquidRed.gui import Window
+# noqa: I001
+from LiquidRed.camera import Camera  # noqa: E402
+from LiquidRed.grid import Renderer  # noqa: E402
+from LiquidRed.gui import Window  # noqa: E402
 
 @pytest.fixture
 def window():
@@ -100,6 +104,24 @@ def test_visible_pixel_selects_rgb_or_palette(window):
         np.testing.assert_array_equal(window.to_rgb()[10, 10], expected)
 
 
+@pytest.mark.parametrize("depth_test", [True, False])
+def test_triangle_color_follows_visible_pixels(window, depth_test):
+    from LiquidRed.geometry import Point3d
+
+    renderer = window.renderer
+    renderer.grid[:] = "@"
+    triangle = (Point3d(-1, -1, 3), Point3d(1, -1, 3), Point3d(0, 1, 3))
+    renderer.draw_triangle(*triangle, color=(0, 0, 0), depth_test=depth_test)
+    rgb = window.to_rgb()
+    np.testing.assert_array_equal(rgb[10, 10], (0, 0, 0))
+    np.testing.assert_array_equal(rgb[0, 0], window.lut[ord("@")])
+
+    behind = (Point3d(-1, -1, 4), Point3d(1, -1, 4), Point3d(0, 1, 4))
+    renderer.draw_triangle(*behind, char="+", depth_test=depth_test)
+    expected = (0, 0, 0) if depth_test else window.lut[ord("+")]
+    np.testing.assert_array_equal(window.to_rgb()[10, 10], expected)
+
+
 def test_window_reads_rgb_buffer_and_falls_back_without_it(window):
     window.renderer.color[:] = (25, 30, 125)
     assert (window.to_rgb() == (25, 30, 125)).all()
@@ -123,3 +145,14 @@ def test_overlay_preserves_palette_outside_hud(window):
     renderer.clear_grid()
     renderer.grid[:] = "@"
     np.testing.assert_array_equal(window.to_rgb(), scene)
+
+
+def test_tick_returns_elapsed_time(window):
+    with patch("LiquidRed.gui.time.perf_counter") as mock_time:
+        mock_time.side_effect = [10.0, 10.05]
+
+        window._t0 = 10.0
+        dt = window.tick()
+
+    assert dt == pytest.approx(0.05)
+    assert window._t0 == 10.05

@@ -75,6 +75,8 @@ class Renderer:
 
         self.canvas_width = canvas_width
         self.canvas_height = canvas_height
+        self._raster_x = np.arange(canvas_width)[None, :]
+        self._raster_y = np.arange(canvas_height)[:, None]
 
         self.color = np.zeros((canvas_height, canvas_width, 3), dtype=np.uint8)
         self.color_mask = np.zeros(self.grid.shape, dtype=bool)
@@ -387,9 +389,9 @@ class Renderer:
         self._write_pixels(yi[visible], xi[visible], char, color)
 
     @project
-    def draw_triangle(self, v1, v2, v3, char=None, color=None):
+    def draw_triangle(self, v1, v2, v3, char=None, color=None, depth_test=True):
         """
-        Rasterize a filled triangle using barycentric coordinates.
+        Rasterize a filled triangle using broadcast edge functions.
 
         Parameters
         ----------
@@ -398,7 +400,9 @@ class Renderer:
         char : str, optional
             Fill character.
         color : tuple of int, optional
-            RGB color ``(r, g, b)`` written to ``self.color``.
+            RGB color.
+        depth_test : bool, optional
+            Enable or disable z-buffer depth testing.
         """
         min_x = int(max(0, np.floor(min(v1.x, v2.x, v3.x))))
         max_x = int(min(self.canvas_width - 1, np.ceil(max(v1.x, v2.x, v3.x))))
@@ -408,35 +412,115 @@ class Renderer:
         if min_x >= max_x or min_y >= max_y:
             return
 
-        # build pixel coordinate grids, make vector for numpy speedup
-        xs = np.arange(min_x, max_x + 1)
-        ys = np.arange(min_y, max_y + 1)
-        gx, gy = np.meshgrid(xs, ys)
+        xs = self._raster_x[:, min_x:max_x + 1]
+        ys = self._raster_y[min_y:max_y + 1, :]
 
-        # vectorized barycentric, all points at once
         area = point_position_wrt_line(v1, v2, v3.x, v3.y)
+
         if area == 0:
             return
 
-        w1 = point_position_wrt_line(v2, v3, gx, gy) / area
-        w2 = point_position_wrt_line(v3, v1, gx, gy) / area
-        w3 = point_position_wrt_line(v1, v2, gx, gy) / area
-
-        # mask of pixels inside triangle, barrycentric condition of point lying inside triangle
         eps = -1e-9
-        inside = (w1 >= eps) & (w2 >= eps) & (w3 >= eps)
+        threshold = eps * area
 
-        # depth interpolation across all pixels at once
-        z = w1 * v1.z + w2 * v2.z + w3 * v3.z
+        region = np.s_[min_y:max_y + 1, min_x:max_x + 1]
 
-        abs_gy = gy[inside]
-        abs_gx = gx[inside]
-        abs_z = z[inside]
+        if not depth_test:
+            # The three edge values sum to the triangle area. Use that
+            # identity for the final half-space test and avoid one full edge
+            # evaluation in painter mode.
+            edge = np.empty((max_y - min_y + 1, max_x - min_x + 1))
+            edge2 = np.empty_like(edge)
+            inside = np.empty(edge.shape, dtype=bool)
+            scratch = np.empty_like(inside)
+            np.subtract(
+                (xs - v2.x) * (v3.y - v2.y),
+                (ys - v2.y) * (v3.x - v2.x),
+                out=edge,
+            )
+            if area > 0:
+                np.greater_equal(edge, threshold, out=inside)
+            else:
+                np.less_equal(edge, threshold, out=inside)
+
+            np.subtract(
+                (xs - v3.x) * (v1.y - v3.y),
+                (ys - v3.y) * (v1.x - v3.x),
+                out=edge2,
+            )
+            if area > 0:
+                np.greater_equal(edge2, threshold, out=scratch)
+            else:
+                np.less_equal(edge2, threshold, out=scratch)
+            inside &= scratch
+            np.add(edge, edge2, out=edge)
+            if area > 0:
+                np.less_equal(edge, area - threshold, out=scratch)
+            else:
+                np.greater_equal(edge, area - threshold, out=scratch)
+            inside &= scratch
+
+            if char is None and color is None:
+                char = "#"
+            if char is not None:
+                self.grid[region][inside] = char
+            if color is not None:
+                self.color[region][inside] = color
+            self.color_mask[region][inside] = color is not None
+            return
+
+        e1 = (
+            (xs - v2.x) * (v3.y - v2.y)
+            - (ys - v2.y) * (v3.x - v2.x)
+        )
+        e2 = (
+            (xs - v3.x) * (v1.y - v3.y)
+            - (ys - v3.y) * (v1.x - v3.x)
+        )
+        e3 = (
+            (xs - v1.x) * (v2.y - v1.y)
+            - (ys - v1.y) * (v2.x - v1.x)
+        )
+
+        if area > 0:
+            inside = (
+                (e1 >= threshold)
+                & (e2 >= threshold)
+                & (e3 >= threshold)
+            )
+        else:
+            inside = (
+                (e1 <= threshold)
+                & (e2 <= threshold)
+                & (e3 <= threshold)
+            )
+
         if char is None and color is None:
-            char="#"
-        visible = self.is_visible(abs_gx, abs_gy, abs_z, char or "+")
-        self._write_pixels(abs_gy[visible], abs_gx[visible], char, color)
-        
+            char = "#"
+
+        inv_area = 1.0 / area
+        z = e1 * v1.z
+        z += e2 * v2.z
+        z += e3 * v3.z
+        z *= inv_area
+
+        if self.overlay_mask is not None:
+            visible = inside
+        else:
+            z_view = self.z_buffer[region]
+            if char == "#":
+                visible = inside
+            else:
+                visible = z < z_view
+                visible &= inside
+            np.copyto(z_view, z, where=visible)
+
+        if char is not None:
+            self.grid[region][visible] = char
+
+        if color is not None:
+            self.color[region][visible] = color
+        self.color_mask[region][visible] = color is not None
 
     def draw_plane(self, v0, v1, v2, v3, char=None, color=None, two_sided=False, gamma=True):
         """

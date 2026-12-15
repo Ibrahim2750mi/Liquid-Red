@@ -235,13 +235,19 @@ class Window:
 
     def tick(self):
         """
-        Sleep so the loop runs at no more than ``fps``. ``Camera.update`` moves a fixed
-        amount per call, so this also sets movement speed.
+        Sleep so the loop runs at no more than `fps`.
+        `FlyController.update` moves a fixed amount per call, so this also sets movement speed.
+        Returns the elapsed frame time in seconds.
         """
         spare = self._frame_time - (time.perf_counter() - self._t0)
         if spare > 0:
             sdl2.SDL_Delay(int(spare * 1000))
-        self._t0 = time.perf_counter()
+
+        current_time = time.perf_counter()
+        dt = current_time - self._t0
+        self._t0 = current_time
+
+        return dt
 
     def close(self):
         """
@@ -251,3 +257,71 @@ class Window:
         sdl2.SDL_DestroyRenderer(self._ren)
         sdl2.SDL_DestroyWindow(self._win)
         sdl2.SDL_Quit()
+
+
+class GameLoop:
+    """
+    Manage fixed-timestep updates for a game.
+
+    The game simulation always advances by a fixed amount of time,
+    regardless of the rendering frame rate. Any unusually long frame
+    is clamped to ``max_frame_time`` to avoid excessive updates.
+
+    Parameters
+    ----------
+    window : Window
+        Window used to poll events and measure frame time.
+    step : float, optional
+        Fixed simulation timestep in seconds. Defaults to 1/60.
+    max_frame_time : float, optional
+        Maximum frame time processed per rendered frame. Defaults to 0.1.
+
+    Yields
+    ------
+    tuple
+        ``(updates, step, alpha)`` where:
+
+        - ``updates`` is the number of fixed updates to perform.
+        - ``step`` is the fixed timestep in seconds.
+        - ``alpha`` is the interpolation fraction between 0 and 1.
+
+    Examples
+    --------
+    >>> loop = GameLoop(window, step=1 / 60)
+    >>> for updates, dt, alpha in loop:
+    ...     for _ in range(updates):
+    ...         world.update(dt)
+    ...     world.render(alpha)
+    """
+
+    def __init__(self, window, step=1 / 60, max_frame_time=0.1):
+        if step <= 0:
+            raise ValueError("step must be greater than zero")
+        if max_frame_time <= 0:
+            raise ValueError("max_frame_time must be greater than zero")
+        self.window = window
+        self.step = step
+        self.max_frame_time = max_frame_time
+        self.accumulator = 0.0
+        self.alpha = 0.0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self.window.poll():
+            raise StopIteration
+
+        frame_time = self.window.tick()
+        frame_time = min(frame_time, self.max_frame_time)
+
+        self.accumulator += frame_time
+
+        epsilon = self.step * 1e-9
+        updates = int((self.accumulator + epsilon) / self.step)
+
+        self.accumulator = max(0.0, self.accumulator - updates * self.step)
+
+        self.alpha = self.accumulator / self.step
+
+        return updates, self.step, self.alpha

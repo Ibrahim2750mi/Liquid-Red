@@ -537,3 +537,69 @@ class Renderer:
             two_sided,
             gamma,
         )
+
+        
+    def _world_to_camera_batch(self, vertices):
+
+        relative = vertices - np.array([
+            self.camera.x,
+            self.camera.y,
+            self.camera.z
+        ])
+
+        x, y, z = relative.T
+
+        cy = np.cos(self.camera.yaw_angle)
+        sy = np.sin(self.camera.yaw_angle)
+
+        cp = np.cos(self.camera.pitch_angle)
+        sp = np.sin(self.camera.pitch_angle)
+
+        # Yaw
+        x1 = x * cy - z * sy
+        z1 = x * sy + z * cy
+
+        # Pitch
+        y2 = y * cp - z1 * sp
+        z2 = y * sp + z1 * cp
+
+        return np.column_stack((x1, y2, z2))
+
+
+    def _project_camera_batch(self, vertices):
+        """
+        Project an (n, 3) array of camera-space vertices
+        into screen space, preserving camera-space depth.
+        """
+
+        # Calculate focal length once
+        fov_deg = self.camera.effective_fov(
+            self.canvas_width
+        )
+
+        focal_px = (
+            (self.canvas_width / 2.0)
+            / np.tan(np.radians(fov_deg) / 2.0)
+        )
+
+        # Extract coordinate arrays
+        x = vertices[:, 0]
+        y = vertices[:, 1]
+        z = vertices[:, 2]
+
+        # Vectorized equivalent of max(point.z, 0.01)
+        base = np.maximum(z, 0.01)
+
+        # Perspective projection
+        screen_x = (
+            x * focal_px / base
+            + self.canvas_width / 2.0
+        )
+
+        screen_y = (
+            y * focal_px / base
+            + self.canvas_height / 2.0
+        )
+
+        # Preserve original camera-space depth
+        return np.column_stack((screen_x, screen_y, z))

@@ -93,11 +93,11 @@ class Cube(Object):
         ]
 
         self.faces = [
-            (self.vertices[0], self.vertices[1], self.vertices[2], self.vertices[3]),
+            (self.vertices[0], self.vertices[3], self.vertices[2], self.vertices[1]),
             (self.vertices[4], self.vertices[5], self.vertices[6], self.vertices[7]),
             (self.vertices[0], self.vertices[1], self.vertices[5], self.vertices[4]),
             (self.vertices[2], self.vertices[3], self.vertices[7], self.vertices[6]),
-            (self.vertices[0], self.vertices[3], self.vertices[7], self.vertices[4]),
+            (self.vertices[0], self.vertices[4], self.vertices[7], self.vertices[3]),
             (self.vertices[1], self.vertices[2], self.vertices[6], self.vertices[5]),
         ]
 
@@ -137,4 +137,4 @@ class Cube(Object):
         """
         return (self.min_x - 0.5 < camera.x < self.max_x + 0.5 and
                 self.min_y - 0.5 < camera.y < self.max_y + 0.5 and
-                self.min_z - 0.5 < camera.z - camera.focal_length < self.max_z + 0.5)
+                self.min_z - 0.5 < camera.z < self.max_z + 0.5)

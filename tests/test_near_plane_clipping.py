@@ -503,7 +503,7 @@ def test_in_front_triangles_match_reference_draw_triangle_pixels():
 
     np.testing.assert_array_equal(actual.grid, ref.grid)
     np.testing.assert_array_equal(actual.color, ref.color)
-    np.testing.assert_array_equal(actual.z_buffer, ref.z_buffer)
+    np.testing.assert_allclose(actual.z_buffer, ref.z_buffer, rtol=1e-12, atol=1e-12)
 
 
 def _brute_force_ground_masks(

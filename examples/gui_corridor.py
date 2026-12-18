@@ -33,8 +33,12 @@ while win.poll():
     renderer.draw_plane_yz(-HH, HH, 0, 30, -HW)  # left wall
     renderer.draw_plane_yz(-HH, HH, 0, 30, HW)   # right wall
     renderer.draw_plane_xy(-HW, HW, -HH, HH, 30)  # far wall closes the corridor
-    for v0, v1, v2, v3 in cube.faces:
-        renderer.draw_plane(v0, v1, v2, v3)
+    
+    renderer.draw_mesh(
+        cube.mesh,
+        position=cube.mesh_position
+    )
+
     for i, j in cube.edges:
         renderer.draw_line(cube.vertices[i], cube.vertices[j], char="@")  # char must be a keyword
 

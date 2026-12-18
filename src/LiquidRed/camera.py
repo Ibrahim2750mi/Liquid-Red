@@ -1,3 +1,4 @@
+import math
 import numpy as np
 import warnings
 
@@ -257,6 +258,101 @@ class Camera:
             p.y * np.cos(self.pitch_angle) - p.z * np.sin(self.pitch_angle),
             p.y * np.sin(self.pitch_angle) + p.z * np.cos(self.pitch_angle),
         )
+
+    def world_to_camera(self, p: Point3d) -> Point3d:
+        """
+        Transform a world-space point into camera space.
+
+        Applies camera translation, yaw rotation, and pitch rotation.
+        The result has the camera at origin, looking down +z.
+
+        Parameters
+        ----------
+        p : Point3d
+            Point in world space.
+
+        Returns
+        -------
+        Point3d
+            Point in camera space.
+        """
+        return self.pitch(
+            self.yaw(
+                Point3d(p.x - self.x, p.y - self.y, p.z - self.z)
+            )
+        )
+
+    def can_see(
+        self,
+        center: Point3d,
+        radius: float,
+        canvas_width: int,
+        canvas_height: int,
+        near: float = 0.1,
+    ) -> bool:
+        """
+        Test if a bounding sphere is potentially visible in the view frustum.
+
+        This performs a conservative frustum culling test in camera space.
+        Returns True if the sphere might intersect the frustum (when in doubt, draw).
+
+        Parameters
+        ----------
+        center : Point3d
+            Bounding sphere center in world space.
+        radius : float
+            Bounding sphere radius (must be non-negative).
+        canvas_width : int
+            Width of the render target in pixels.
+        canvas_height : int
+            Height of the render target in pixels.
+        near : float, optional
+            Near plane distance (base = near). Default is 0.1.
+
+        Returns
+        -------
+        bool
+            True if the sphere is potentially visible, False if definitely outside.
+        """
+        if radius < 0:
+            raise ValueError("radius must be non-negative")
+
+        # Transform to camera space
+        cam = self.world_to_camera(center)
+
+        # base = distance from eye along view direction
+        # Eye is at z = -focal_length in camera space
+        base = cam.z + self.focal_length
+
+        # Focal length in pixels
+        focal_px = self.focal_length * self.zoom
+
+        # Half-FOV angles
+        # tan(half_fov_x) = (canvas_width / 2) / focal_px
+        # tan(half_fov_y) = (canvas_height / 2) / focal_px
+        half_fov_x = math.atan((canvas_width / 2.0) / focal_px)
+        half_fov_y = math.atan((canvas_height / 2.0) / focal_px)
+
+        cos_h = math.cos(half_fov_x)
+        sin_h = math.sin(half_fov_x)
+        cos_v = math.cos(half_fov_y)
+        sin_v = math.sin(half_fov_y)
+
+        # Test near plane: sphere completely behind near plane if base + radius < near
+        if base + radius < near:
+            return False
+
+        # Test left/right frustum planes
+        # Off the side if |x| * cos(theta) - base * sin(theta) > radius
+        if abs(cam.x) * cos_h - base * sin_h > radius:
+            return False
+
+        # Test top/bottom frustum planes
+        # y grows DOWN in our coordinate system
+        if abs(cam.y) * cos_v - base * sin_v > radius:
+            return False
+
+        return True
 
     def update(self, pressed, now):
         """

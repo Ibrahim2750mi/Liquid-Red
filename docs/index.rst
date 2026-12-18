@@ -11,6 +11,7 @@ Built on perspective projection, barycentric rasterization, a z-buffer, and Lamb
 
    getting_started
    examples
+   camera_migration
 
 .. toctree::
    :maxdepth: 2
@@ -21,7 +22,8 @@ Built on perspective projection, barycentric rasterization, a z-buffer, and Lamb
 Features
 --------
 
-- Perspective projection with configurable focal length and zoom
+- Perspective projection with configurable horizontal FOV
+- Camera near-plane triangle clipping (``Renderer.near``)
 - Z-buffer for correct depth ordering
 - Barycentric triangle rasterization
 - SDL2 GUI window with red or grayscale palettes

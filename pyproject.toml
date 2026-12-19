@@ -24,6 +24,9 @@ gui = [
   "pysdl2",
   "pysdl2-dll",
 ]
+fast = [
+  "numba",
+]
 dev = [
   "pytest",
   "ruff",

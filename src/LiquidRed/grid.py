@@ -11,6 +11,64 @@ import numpy as np
 from .geometry import Point3d, compute_surface_normal, get_lambert_char, point_position_wrt_line
 from .light import Light
 
+try:
+    from numba import njit
+    _HAS_NUMBA = True
+except ImportError:
+    _HAS_NUMBA = False
+    def njit(func):
+        return func
+
+
+@njit
+def _rasterize_triangle_numba(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    v1: np.ndarray,
+    v2: np.ndarray,
+    v3: np.ndarray,
+    z_buffer: np.ndarray,
+    depth_test: bool,
+    char_code: int,
+) -> tuple:
+    """
+    Numba-compatible core triangle rasterizer.
+    
+    Returns (inside_mask, visible_mask, depth_values) for the Python wrapper to apply.
+    """
+    v1x, v1y, v1z = v1[0], v1[1], v1[2]
+    v2x, v2y, v2z = v2[0], v2[1], v2[2]
+    v3x, v3y, v3z = v3[0], v3[1], v3[2]
+
+    area = (v1x - v2x) * (v3y - v2y) - (v1y - v2y) * (v3x - v2x)
+    if area == 0:
+        return np.zeros_like(xs, dtype=np.bool_), np.zeros_like(xs, dtype=np.bool_), np.zeros_like(xs, dtype=np.float64)
+
+    eps = -1e-9
+    threshold = eps * area
+
+    e1 = (xs - v2x) * (v3y - v2y) - (ys - v2y) * (v3x - v2x)
+    e2 = (xs - v3x) * (v1y - v3y) - (ys - v3y) * (v1x - v3x)
+    e3 = (xs - v1x) * (v2y - v1y) - (ys - v1y) * (v2x - v1x)
+
+    if area > 0:
+        inside = (e1 >= threshold) & (e2 >= threshold) & (e3 >= threshold)
+    else:
+        inside = (e1 <= threshold) & (e2 <= threshold) & (e3 <= threshold)
+
+    if not np.any(inside):
+        return inside, np.zeros_like(inside, dtype=np.bool_), np.zeros_like(xs, dtype=np.float64)
+
+    if depth_test and char_code != 35:  # not '#'
+        inv_area = 1.0 / area
+        z = (e1 * v1[2] + e2 * v2[2] + e3 * v3[2]) * (1.0 / area)
+        visible = inside  # depth test done in Python
+    else:
+        z = np.zeros_like(xs, dtype=np.float64)
+        visible = inside
+
+    return inside, visible, z
+
 
 def _is_finite_point(point: Point3d) -> bool:
     """Return True if all coordinates of ``point`` are finite numbers."""
@@ -850,6 +908,74 @@ class Renderer:
         if color is not None:
             self.color[region][visible] = color
         self.color_mask[region][visible] = color is not None
+
+    def draw_triangles(self, verts: np.ndarray, colors: np.ndarray = None, depth_test: bool = True) -> None:
+        """
+        Batch rasterize multiple triangles in one call.
+
+        This avoids per-triangle Python overhead by processing multiple triangles
+        in a single call. Supports optional numba acceleration via
+        ``pip install LiquidRed[fast]``.
+
+        Parameters
+        ----------
+        verts : np.ndarray, shape (N, 3, 3)
+            N triangles, each with 3 vertices (x, y, z) in SCREEN space.
+        colors : np.ndarray, shape (N, 3), optional
+            RGB color per triangle. If None, uses default character '#'.
+        depth_test : bool, optional
+            Enable z-buffer depth testing. Default True.
+        """
+        verts = np.asarray(verts, dtype=np.float64)
+        if verts.ndim != 3 or verts.shape[1:] != (3, 3):
+            raise ValueError("verts must have shape (N, 3, 3)")
+        n = verts.shape[0]
+
+        if colors is not None:
+            colors = np.asarray(colors, dtype=np.uint8)
+            if colors.shape != (n, 3):
+                raise ValueError(f"colors must have shape ({n}, 3)")
+
+        for i in range(n):
+            v1 = np.array([verts[i, 0, 0], verts[i, 0, 1], verts[i, 0, 2]], dtype=np.float64)
+            v2 = np.array([verts[i, 1, 0], verts[i, 1, 1], verts[i, 1, 2]], dtype=np.float64)
+            v3 = np.array([verts[i, 2, 0], verts[i, 2, 1], verts[i, 2, 2]], dtype=np.float64)
+
+            min_x = int(max(0, np.floor(min(v1[0], v2[0], v3[0]))))
+            max_x = int(min(self.canvas_width - 1, np.ceil(max(v1[0], v2[0], v3[0]))))
+            min_y = int(max(0, np.floor(min(v1[1], v2[1], v3[1]))))
+            max_y = int(min(self.canvas_height - 1, np.ceil(max(v1[1], v2[1], v3[1]))))
+
+            if min_x >= max_x or min_y >= max_y:
+                continue
+
+            xs = self._raster_x[:, min_x:max_x + 1]
+            ys = self._raster_y[min_y:max_y + 1, :]
+            region_y = slice(min_y, max_y + 1)
+            region_x = slice(min_x, max_x + 1)
+
+            inside, visible, z = _rasterize_triangle_numba(xs, ys, v1, v2, v3, self.z_buffer, depth_test, 35)
+
+            if not np.any(inside):
+                continue
+
+            region = np.s_[region_y, region_x]
+            self.grid[region][inside] = "#"
+
+            if depth_test:
+                z_view = self.z_buffer[region_y, region_x]
+                depth_visible = (z < z_view) & inside
+                np.copyto(self.z_buffer[region_y, region_x], z, where=depth_visible)
+                visible = depth_visible  # Only visible pixels pass depth test
+            else:
+                visible = inside
+
+            if colors is not None:
+                color = colors[i]
+                self.color[region][visible] = color
+                self.color_mask[region][visible] = True
+            else:
+                self.color_mask[region][visible] = False
 
     def draw_plane(self, v0, v1, v2, v3, char=None, color=None, two_sided=False, gamma=True):
         """

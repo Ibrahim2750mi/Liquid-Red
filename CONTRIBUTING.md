@@ -192,6 +192,8 @@ Everything below depends on these conventions. Please read them before changing 
 
 The camera starts at `z = -1` by default (`Camera(x=0, y=0, z=-1)`), so a point at `z = 0` is one unit in front of it.
 
+**Mesh winding:** indexed triangles use `(v2 - v1) x (v3 - v1)` for their front normal. Closed `Mesh` primitives point outward. `Mesh.plane` lies in the x/z plane at y = 0 and faces -Y (up). Its centre-to-face dot product is zero, so test its front direction directly rather than applying the closed-shape outward-normal test. For an unclipped triangle in front of the eye, a front-facing triangle has a positive projected `point_position_wrt_line(v1, v2, v3.x, v3.y)` value. This accounts for screen y growing downward and is the winding convention for mesh back-face culling.
+
 ![LiquidRed axes seen from behind the camera: +x right, +y down, +z forward into the screen; +yaw turns right, +pitch looks down; screen origin (0, 0) at the top-left](docs/img/axes.png)
 
 ---

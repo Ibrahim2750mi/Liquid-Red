@@ -1361,3 +1361,137 @@ class Renderer:
                     color=shaded_color
                 )
 
+    def _camera_axes(self):
+        """
+        Return the camera's right and up directions expressed in world space.
+
+        Returns
+        -------
+        tuple of np.ndarray
+            ``(right, up)`` unit vectors. ``up`` points toward screen-top, which is
+            negative ``y`` in this library.
+        """
+        yaw, pitch = self.camera.yaw_angle, self.camera.pitch_angle
+        cy, sy, cp, sp = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
+        yaw_matrix = np.array([[cy, 0.0, -sy], [0.0, 1.0, 0.0], [sy, 0.0, cy]])
+        pitch_matrix = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]])
+        # world_to_camera applies yaw first and pitch second, so undo pitch first and then yaw.
+        to_world = yaw_matrix.T @ pitch_matrix.T
+        return to_world @ np.array([1.0, 0.0, 0.0]), to_world @ np.array([0.0, -1.0, 0.0])
+
+    def billboard_corners(self, position, width, height, anchor="bottom", mode="cylindrical"):
+        """
+        Compute the four world-space corners of a camera-facing quad.
+
+        Parameters
+        ----------
+        position : Point3d or sequence of 3 floats
+            World-space anchor point of the billboard.
+        width, height : float
+            Size of the billboard in world units. Must be positive and finite.
+        anchor : {"bottom", "center"}, optional
+            ``"bottom"`` puts ``position`` at the middle of the bottom edge,
+            ``"center"`` puts it at the middle of the quad. Default is ``"bottom"``.
+        mode : {"cylindrical", "spherical"}, optional
+            ``"cylindrical"`` turns around the vertical axis only, so the quad
+            stays upright. ``"spherical"`` faces the camera fully. Default is
+            ``"cylindrical"``.
+
+        Returns
+        -------
+        list of Point3d
+            Corners in the order bottom-left, bottom-right, top-right, top-left,
+            as seen from the camera.
+
+        Raises
+        ------
+        ValueError
+            If ``anchor``, ``mode``, ``position``, ``width`` or ``height`` is invalid.
+        """
+        if anchor not in ("bottom", "center"):
+            raise ValueError(f"anchor must be 'bottom' or 'center', got {anchor!r}")
+        if mode not in ("cylindrical", "spherical"):
+            raise ValueError(f"mode must be 'cylindrical' or 'spherical', got {mode!r}")
+        for name, value in (("width", width), ("height", height)):
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real) or not isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be a positive finite number, got {value!r}")
+
+        if isinstance(position, Point3d):
+            base = np.array([position.x, position.y, position.z], dtype=float)
+        else:
+            if len(position) != 3:
+                raise ValueError("position must be a Point3d or have 3 coordinates (x, y, z)")
+            base = np.array([float(position[0]), float(position[1]), float(position[2])])
+        if not np.all(np.isfinite(base)):
+            raise ValueError(f"position must be finite, got {position!r}")
+
+        if mode == "cylindrical":
+            yaw = self.camera.yaw_angle
+            right = np.array([np.cos(yaw), 0.0, -np.sin(yaw)])
+            up = np.array([0.0, -1.0, 0.0])
+        else:
+            right, up = self._camera_axes()
+
+        half = right * (width / 2.0)
+        low = 0.0 if anchor == "bottom" else -height / 2.0
+        bottom = base + up * low
+        top = bottom + up * height
+        corners = (bottom - half, bottom + half, top + half, top - half)
+        return [Point3d(float(c[0]), float(c[1]), float(c[2])) for c in corners]
+
+    def draw_billboard(
+        self, position, width, height, color=None, anchor="bottom", mode="cylindrical", char=None
+    ):
+        """
+        Draw a flat camera-facing quad, such as a tree, sign or pickup.
+
+        The quad is drawn with two flat-colored triangles (no lighting), so it goes
+        through the normal near-plane clipping and depth test. Billboards whose
+        on-screen width would be under one pixel are skipped without rasterizing.
+
+        Parameters
+        ----------
+        position : Point3d or sequence of 3 floats
+            World-space anchor point.
+        width, height : float
+            Size in world units. Must be positive and finite.
+        color : tuple of int, optional
+            RGB color ``(r, g, b)``.
+        anchor : {"bottom", "center"}, optional
+            Which point of the quad sits at ``position``. Default is ``"bottom"``.
+        mode : {"cylindrical", "spherical"}, optional
+            ``"cylindrical"`` rotates around the vertical axis only and stays upright
+            (the camera's right vector in the ground plane is ``(cos(yaw), -sin(yaw))``).
+            ``"spherical"`` faces the camera fully. Default is ``"cylindrical"``.
+        char : str, optional
+            Fill character. Defaults to ``"@"`` when neither ``color`` nor ``char``
+            is given, because ``"#"`` bypasses the depth test.
+
+        Returns
+        -------
+        bool
+            ``True`` if the billboard was sent to the rasterizer, ``False`` if it was
+            culled for being smaller than one pixel.
+
+        Notes
+        -----
+        A billboard is smaller than one pixel when ``d > F * w``, where ``d`` is the
+        depth of its center, ``w`` its width and ``F`` the focal length in pixels.
+        Depth is interpolated across the quad from its corners like any other triangle.
+        """
+        corners = self.billboard_corners(position, width, height, anchor, mode)
+        if color is None and char is None:
+            char = "@"
+
+        center = Point3d(
+            sum(c.x for c in corners) / 4.0, sum(c.y for c in corners) / 4.0, sum(c.z for c in corners) / 4.0
+        )
+        depth = self.world_to_camera(center).z
+        focal_px = (self.canvas_width / 2.0) / np.tan(np.radians(self.camera.effective_fov(self.canvas_width)) / 2.0)
+        if depth > focal_px * width:
+            return False
+
+        bottom_left, bottom_right, top_right, top_left = corners
+        self.draw_triangle(bottom_left, bottom_right, top_right, char=char, color=color)
+        self.draw_triangle(bottom_left, top_right, top_left, char=char, color=color)
+        return True

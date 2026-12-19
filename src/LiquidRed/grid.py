@@ -962,9 +962,14 @@ class Renderer:
         """
         Project an (n, 3) array of camera-space vertices
         into screen space, preserving camera-space depth.
+
+        This is the vectorized equivalent of project_3d().
+
+        Near-plane clipping is handled separately before
+        rasterization. The projection denominator is not clamped.
         """
 
-        # Calculate focal length once
+        # Calculate focal length once for the entire batch.
         fov_deg = self.camera.effective_fov(
             self.canvas_width
         )
@@ -974,277 +979,103 @@ class Renderer:
             / np.tan(np.radians(fov_deg) / 2.0)
         )
 
-        # Extract coordinate arrays
+        # Extract coordinate arrays.
         x = vertices[:, 0]
         y = vertices[:, 1]
         z = vertices[:, 2]
 
-        # Vectorized equivalent of max(point.z, 0.01)
-        base = np.maximum(z, 0.01)
-
-        # Perspective projection
+        # Direct perspective division, matching project_3d().
         screen_x = (
-            x * focal_px / base
+            x * focal_px / z
             + self.canvas_width / 2.0
         )
 
         screen_y = (
-            y * focal_px / base
+            y * focal_px / z
             + self.canvas_height / 2.0
         )
 
-        # Preserve original camera-space depth
+        # Preserve original camera-space depth.
         return np.column_stack((screen_x, screen_y, z))
 
     
     def _rasterize_triangle(
-        self, v1, v2, v3, char=None, color=None, depth_test=True
+        self, v1, v2, v3,
+        char=None,
+        color=None,
+        depth_test=True
     ):
         """
         Rasterize a triangle whose vertices are already projected.
 
-        Unlike draw_triangle(), this method does not perform camera
-        transformations or perspective projection. It is intended for
-        rendering indexed meshes whose shared vertices have already
-        been transformed and projected in a batch.
+        Reuse the existing triangle rasterizer without invoking
+        its @project decorator, avoiding repeated camera-space
+        transformations, clipping and perspective projection.
 
         Parameters
         ----------
         v1, v2, v3 : Point3d
-            Projected triangle vertices. The x and y coordinates
-            represent screen-space positions, while z represents
-            camera-space depth.
+            Projected vertices containing screen-space x and y
+            coordinates and camera-space depth z.
         char : str, optional
-            Fill character written to the character grid.
+            Fill character.
         color : tuple of int, optional
-            RGB color (r, g, b) written to the color buffer.
-            Each component must be in the range [0, 255].
+            RGB fill color.
         depth_test : bool, optional
             Enable or disable z-buffer depth testing.
 
-        Returns
-        -------
-        None
-
         Notes
         -----
-        This method intentionally mirrors the rasterization behaviour
-        of draw_triangle() without its @project decorator.
-
-        Passing world-space vertices directly to this method will
-        produce incorrect results.
+        The caller is responsible for near-plane clipping
+        and projection before invoking this method.
         """
 
-        # Calculate the triangle's screen-space bounding box,
-        # restricting it to the boundaries of the canvas.
-        min_x = int(max(0, np.floor(min(v1.x, v2.x, v3.x))))
-        max_x = int(min(
-            self.canvas_width - 1,
-            np.ceil(max(v1.x, v2.x, v3.x))
-        ))
-
-        min_y = int(max(0, np.floor(min(v1.y, v2.y, v3.y))))
-        max_y = int(min(
-            self.canvas_height - 1,
-            np.ceil(max(v1.y, v2.y, v3.y))
-        ))
-
-        # Reject empty or collapsed bounding regions.
-        if min_x >= max_x or min_y >= max_y:
-            return
-
-        # Extract pixel coordinates for the bounding region.
-        # NumPy broadcasting evaluates the edge functions
-        # simultaneously for all candidate pixels.
-        xs = self._raster_x[:, min_x:max_x + 1]
-        ys = self._raster_y[min_y:max_y + 1, :]
-
-        # Calculate twice the signed area of the triangle.
-        area = point_position_wrt_line(v1, v2, v3.x, v3.y)
-
-        # Reject degenerate triangles.
-        if area == 0:
-            return
-
-        # Floating-point tolerance for pixels on triangle edges.
-        eps = -1e-9
-        threshold = eps * area
-
-        # Create a reusable slice of the rendering buffers.
-        region = np.s_[min_y:max_y + 1, min_x:max_x + 1]
-
-        # --------------------------------------------------
-        # Painter mode: rasterization without depth testing.
-        # --------------------------------------------------
-
-        if not depth_test:
-
-            edge = np.empty(
-                (max_y - min_y + 1, max_x - min_x + 1)
-            )
-            edge2 = np.empty_like(edge)
-
-            inside = np.empty(edge.shape, dtype=bool)
-            scratch = np.empty_like(inside)
-
-            # Evaluate the edge opposite v1.
-            np.subtract(
-                (xs - v2.x) * (v3.y - v2.y),
-                (ys - v2.y) * (v3.x - v2.x),
-                out=edge,
-            )
-
-            if area > 0:
-                np.greater_equal(edge, threshold, out=inside)
-            else:
-                np.less_equal(edge, threshold, out=inside)
-
-            # Evaluate the edge opposite v2.
-            np.subtract(
-                (xs - v3.x) * (v1.y - v3.y),
-                (ys - v3.y) * (v1.x - v3.x),
-                out=edge2,
-            )
-
-            if area > 0:
-                np.greater_equal(edge2, threshold, out=scratch)
-            else:
-                np.less_equal(edge2, threshold, out=scratch)
-
-            inside &= scratch
-
-            # Use e1 + e2 + e3 = area to test the third edge
-            # without evaluating another full edge function.
-            np.add(edge, edge2, out=edge)
-
-            if area > 0:
-                np.less_equal(
-                    edge, area - threshold, out=scratch
-                )
-            else:
-                np.greater_equal(
-                    edge, area - threshold, out=scratch
-                )
-
-            inside &= scratch
-
-            # Preserve the default fill behaviour.
-            if char is None and color is None:
-                char = "#"
-
-            # Write directly to the rendering buffers.
-            if char is not None:
-                self.grid[region][inside] = char
-
-            if color is not None:
-                self.color[region][inside] = color
-
-            return
-
-        # --------------------------------------------------
-        # Standard rasterization with depth testing.
-        # --------------------------------------------------
-
-        # Evaluate the three directed edge functions.
-        e1 = (
-            (xs - v2.x) * (v3.y - v2.y)
-            - (ys - v2.y) * (v3.x - v2.x)
+        return self.draw_triangle.__wrapped__(
+            self,
+            v1,
+            v2,
+            v3,
+            char=char,
+            color=color,
+            depth_test=depth_test
         )
-
-        e2 = (
-            (xs - v3.x) * (v1.y - v3.y)
-            - (ys - v3.y) * (v1.x - v3.x)
-        )
-
-        e3 = (
-            (xs - v1.x) * (v2.y - v1.y)
-            - (ys - v1.y) * (v2.x - v1.x)
-        )
-
-        # Determine which pixels lie inside the triangle,
-        # accounting for both vertex winding orders.
-        if area > 0:
-            inside = (
-                (e1 >= threshold)
-                & (e2 >= threshold)
-                & (e3 >= threshold)
-            )
-        else:
-            inside = (
-                (e1 <= threshold)
-                & (e2 <= threshold)
-                & (e3 <= threshold)
-            )
-
-        if char is None and color is None:
-            char = "#"
-
-        # Interpolate camera-space depth using
-        # screen-space barycentric coordinates.
-        inv_area = 1.0 / area
-
-        z = e1 * v1.z
-        z += e2 * v2.z
-        z += e3 * v3.z
-        z *= inv_area
-
-        # Determine visible pixels and update the depth buffer.
-        # Preserve the existing draw_triangle() behaviour.
-        if self.overlay_mask is not None:
-            visible = inside
-
-        else:
-            z_view = self.z_buffer[region]
-
-            if char == "#":
-                visible = inside
-            else:
-                visible = z < z_view
-                visible &= inside
-
-            np.copyto(z_view, z, where=visible)
-
-        # Update the character grid.
-        if char is not None:
-            self.grid[region][visible] = char
-
-        # Update the RGB color buffer.
-        if color is not None:
-            self.color[region][visible] = color
 
 
     
     def draw_mesh(
-        self,
-        mesh,
-        position=(0, 0, 0),
-        color=None,
-        shading="flat",
-        cull="none"
-    ):
+    self,
+    mesh,
+    position=(0, 0, 0),
+    color=None,
+    shading="flat",
+    cull="none"
+):
         """
-        Render an indexed mesh using shared, vectorized vertex
-        transformation and perspective projection.
+        Render an indexed mesh using vectorized vertex transformation,
+        shared perspective projection and near-plane clipping.
 
-        Each valid mesh vertex is transformed and projected only
-        once per draw call. The resulting screen-space vertices
-        are reused by all triangles that reference them.
+        Original mesh vertices are transformed and projected in batches.
+        Shared vertices reuse their projected coordinates across faces.
+
+        Triangles intersecting the near plane are clipped in camera
+        space. Newly generated intersection vertices are projected
+        and cached for reuse.
 
         Parameters
         ----------
         mesh : Mesh
-            Indexed triangular mesh containing vertices, faces,
+            Indexed triangular mesh with vertices, faces,
             cached face normals and optional RGB colors.
         position : tuple of float, optional
             World-space translation offset (x, y, z).
         color : tuple of int, optional
-            RGB color override for the entire mesh. When None,
-            the mesh's stored per-mesh or per-face colors are used.
-            If no color is available, ASCII shading is used.
+            RGB override for the entire mesh. If None, the mesh's
+            per-mesh or per-face colors are used. If neither exists,
+            ASCII Lambert shading is used.
         shading : str, optional
             Shading mode. Currently supports "flat".
         cull : str, optional
-            Face culling mode. Currently supports "none".
+            Culling mode. Currently supports "none".
 
         Returns
         -------
@@ -1252,16 +1083,16 @@ class Renderer:
 
         Notes
         -----
-        The mesh geometry is not modified during rendering.
+        The original mesh geometry is not modified.
 
-        Until near-plane clipping is implemented, triangles with
-        any vertex behind the near plane are discarded.
+        Near-plane clipping uses the renderer's configurable near
+        distance and preserves the original triangle's shading.
 
-        Back-face culling and general model transformations will
+        General model transformations and back-face culling will
         be integrated when their corresponding features land.
         """
 
-        # Validate currently supported rendering modes.
+        # Validate supported rendering modes.
         if shading != "flat":
             raise NotImplementedError(
                 "Only flat shading is currently supported"
@@ -1273,7 +1104,6 @@ class Renderer:
                 "Back-face culling is not yet supported"
             )
 
-        # Nothing to render for an empty mesh.
         if len(mesh.faces) == 0:
             return
 
@@ -1281,10 +1111,7 @@ class Renderer:
         # 1. Model space -> World space
         # --------------------------------------------------
 
-        # Apply the position offset to every vertex using
-        # NumPy broadcasting, without modifying mesh.vertices.
         # (#15): Replace with the general Transform system.
-
         world_vertices = mesh.vertices + np.asarray(
             position, dtype=float
         )
@@ -1293,42 +1120,39 @@ class Renderer:
         # 2. World space -> Camera space
         # --------------------------------------------------
 
-        # Apply camera translation, yaw and pitch to all
-        # vertices simultaneously.
-
         camera_vertices = self._world_to_camera_batch(
             world_vertices
         )
 
         # --------------------------------------------------
-        # 3. Near-plane handling
+        # 3. Classify vertices relative to the near plane
         # --------------------------------------------------
 
-        # Temporary near-plane distance, matching the minimum
-        # projection denominator used by project_3d().
-        # (#18): Replace rejection with near-plane clipping.
+        near = self.near
 
-        near = 0.01
+        # Reject non-finite camera-space coordinates.
+        finite = np.isfinite(camera_vertices).all(axis=1)
 
-        valid = camera_vertices[:, 2] >= near
+        # Only vertices on or in front of the near plane
+        # may be projected directly.
+        valid = finite & (camera_vertices[:, 2] >= near)
+
+        if not np.any(valid):
+            return
 
         # --------------------------------------------------
         # 4. Vectorized perspective projection
         # --------------------------------------------------
 
-        # Preserve the original vertex indexing while leaving
-        # invalid vertices unprojected.
-
+        # Preserve the original vertex indexing.
         projected_vertices = np.full_like(
             camera_vertices, np.nan
         )
 
+        # Project each original visible vertex exactly once.
         projected_vertices[valid] = self._project_camera_batch(
             camera_vertices[valid]
         )
-
-        # Construct each projected Point3d only once so that
-        # it can be reused by multiple indexed triangles.
 
         projected_points = [
             Point3d(*vertex) if is_valid else None
@@ -1337,13 +1161,20 @@ class Renderer:
             )
         ]
 
+        # The coordinate-based cache is initialized only when
+        # a triangle actually requires near-plane clipping.
+        #
+        # Fully visible meshes therefore avoid constructing
+        # an additional projection dictionary.
+        projection_cache = None
+
         # --------------------------------------------------
-        # 5. Calculate flat Lambert lighting intensities
+        # 5. Calculate flat Lambert lighting
         # --------------------------------------------------
 
         # Translation does not change surface normals.
-        # Use the cached geometric normals of the mesh.
-        # Both normals and light direction are in world space.
+        # Both the cached normals and light direction are
+        # expressed in world space.
 
         light_dir = self.light.direction
         ambient = self.light.ambient
@@ -1365,41 +1196,105 @@ class Renderer:
 
         for i, face in enumerate(mesh.faces):
 
-            # Temporarily discard triangles with any vertex
-            # behind the near plane.
-            if not np.all(valid[face]):
+            # Reject faces containing non-finite coordinates.
+            if not np.all(finite[face]):
                 continue
 
-            # Retrieve the three already projected vertices.
-            # No additional projection is performed here.
-            v1, v2, v3 = (
-                projected_points[j] for j in face
-            )
+            face_valid = valid[face]
+
+            # CASE 1: All vertices are behind the near plane.
+            if not np.any(face_valid):
+                continue
+
+            # CASE 2: All vertices are visible.
+            if np.all(face_valid):
+
+                # Reuse the original batch-projected vertices.
+                projected_triangles = [
+                    tuple(projected_points[j] for j in face)
+                ]
+
+            # CASE 3: Triangle intersects the near plane.
+            else:
+
+                # Reconstruct the original camera-space triangle.
+                camera_triangle = tuple(
+                    Point3d(*camera_vertices[j])
+                    for j in face
+                )
+
+                # Use the existing upstream clipping implementation.
+                clipped_triangles = clip_triangle_near(
+                    *camera_triangle,
+                    near=near
+                )
+
+                if not clipped_triangles:
+                    continue
+
+                # Initialize the cache with projections that have
+                # already been calculated in the vectorized batch.
+                if projection_cache is None:
+
+                    projection_cache = {
+                        tuple(camera_vertices[j]): projected_points[j]
+                        for j in np.flatnonzero(valid)
+                    }
+
+                projected_triangles = []
+
+                # Project the resulting clipped triangles.
+                for triangle in clipped_triangles:
+
+                    projected_triangle = []
+
+                    for point in triangle:
+
+                        key = (point.x, point.y, point.z)
+
+                        # Existing vertices reuse their original
+                        # batch projections.
+                        #
+                        # Newly generated near-plane intersections
+                        # are projected once and added to the cache.
+                        if key not in projection_cache:
+
+                            projection_cache[key] = (
+                                self.project_3d(point)
+                            )
+
+                        projected_triangle.append(
+                            projection_cache[key]
+                        )
+
+                    projected_triangles.append(
+                        tuple(projected_triangle)
+                    )
+
+            # --------------------------------------------------
+            # 7. Resolve base face color
+            # --------------------------------------------------
 
             intensity = intensities[i]
 
-            # ----------------------------------------------
-            # 7. Resolve base face color
-            # ----------------------------------------------
-
-            # Explicit color takes precedence over mesh colors.
+            # Explicit color overrides stored mesh colors.
             if color is not None:
                 face_color = color
 
             elif mesh.colors is None:
                 face_color = None
 
-            # A single RGB color for the entire mesh.
+            # Single RGB color for the entire mesh.
             elif mesh.colors.ndim == 1:
                 face_color = mesh.colors
 
-            # Individual RGB color for each triangular face.
+            # Individual RGB color for each face.
             else:
                 face_color = mesh.colors[i]
 
-            # ----------------------------------------------
-            # 8. Apply shading
-            # ----------------------------------------------
+            # --------------------------------------------------
+            # 8. Apply flat Lambert shading
+            # --------------------------------------------------
 
             char = None
             shaded_color = None
@@ -1411,18 +1306,15 @@ class Renderer:
 
             else:
 
-                # RGB shading path.
-                # Match the existing gamma-corrected shading
-                # behaviour of draw_plane().
-
+                # RGB shading path, matching draw_plane().
                 base_color = np.asarray(
                     face_color, dtype=float
                 ) / 255.0
 
-                # Convert encoded RGB to approximate linear RGB.
+                # Convert RGB to approximate linear color space.
                 base_color = base_color ** 2.2
 
-                # Apply Lambert illumination and light color.
+                # Apply illumination and light color.
                 shaded = np.clip(
                     base_color * intensity * self.light.color,
                     0.0,
@@ -1432,7 +1324,6 @@ class Renderer:
                 # Convert back to display-encoded RGB.
                 shaded = shaded ** (1.0 / 2.2)
 
-                # Convert normalized RGB to integer components.
                 shaded_color = tuple(
                     int(c) for c in np.clip(
                         np.round(shaded * 255.0),
@@ -1441,18 +1332,32 @@ class Renderer:
                     ).astype(np.uint8)
                 )
 
-            # ----------------------------------------------
-            # 9. Rasterize the projected triangle
-            # ----------------------------------------------
+            # --------------------------------------------------
+            # 9. Rasterize the resulting triangles
+            # --------------------------------------------------
 
-            # Bypass draw_triangle() and its @project decorator
-            # to avoid projecting shared vertices again.
+            # A face may now generate zero, one or two triangles.
+            # Every generated triangle inherits the original
+            # face's lighting intensity and color.
 
-            self._rasterize_triangle(
-                v1,
-                v2,
-                v3,
-                char=char,
-                color=shaded_color
-            )
+            for triangle in projected_triangles:
+
+                # Match upstream's rejection of non-finite
+                # projected coordinates.
+                if not all(
+                    p is not None and _is_finite_point(p)
+                    for p in triangle
+                ):
+                    continue
+
+                v1, v2, v3 = triangle
+
+                # Already projected: bypass the @project decorator.
+                self._rasterize_triangle(
+                    v1,
+                    v2,
+                    v3,
+                    char=char,
+                    color=shaded_color
+                )
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from LiquidRed import Mesh
 from LiquidRed.camera import Camera
 from LiquidRed.grid import Renderer
-from LiquidRed.geometry import Point3d
+from LiquidRed.geometry import Point3d, get_lambert_char
 
 from LiquidRed.objects import Cube
 
@@ -125,28 +125,30 @@ def test_batch_projection_preserves_depth(renderer, vertices):
 
 
 def test_batch_projection_handles_small_depth(renderer):
+    """
+    Verify that vectorized projection matches scalar projection
+    for small, non-zero camera-space depths.
+    """
 
     vertices = np.array([
+        [1.0, 2.0, 0.1],
+        [1.0, 2.0, 0.01],
+        [1.0, 2.0, 0.005],
         [1.0, 2.0, 0.001],
-        [1.0, 2.0, 0.0],
-        [1.0, 2.0, -1.0],
     ])
 
-    expected = []
-
-    for vertex in vertices:
-        point = renderer.project_3d(Point3d(*vertex))
-        expected.append([point.x, point.y, point.z])
-
     with np.errstate(all="raise"):
+        expected = np.array([
+            [p.x, p.y, p.z]
+            for p in (
+                renderer.project_3d(Point3d(*v))
+                for v in vertices
+            )
+        ])
+
         actual = renderer._project_camera_batch(vertices)
 
-    assert np.all(np.isfinite(actual))
-
-    np.testing.assert_allclose(
-        actual, expected, rtol=1e-9, atol=1e-9
-    )
-
+    np.testing.assert_allclose(actual, expected)
 
 def test_batch_pipeline_does_not_modify_input(renderer, vertices):
 
@@ -276,55 +278,6 @@ def test_draw_mesh_does_not_use_scalar_projection(
     renderer.clear_grid()
 
     renderer.draw_mesh(mesh, position=(0, 0, 8))
-
-
-
-@pytest.mark.parametrize(
-    "depths, expected_count",
-    [
-        ([5.0, 5.0, 5.0], 1),
-        ([-1.0, 5.0, 5.0], 0),
-        ([-1.0, -1.0, -1.0], 0),
-        ([0.001, 5.0, 5.0], 0),
-    ],
-)
-def test_draw_mesh_near_plane_rejection(
-    renderer, monkeypatch, depths, expected_count
-):
-
-    # this test is valid until near plane clipping is integrated.
-
-    renderer.camera.x = 0
-    renderer.camera.y = 0
-    renderer.camera.z = 0
-
-    renderer.camera.yaw_angle = 0
-    renderer.camera.pitch_angle = 0
-
-    mesh = Mesh(
-        [
-            [-1, -1, depths[0]],
-            [ 1, -1, depths[1]],
-            [ 0,  1, depths[2]],
-        ],
-        [[0, 1, 2]]
-    )
-
-    rasterized_count = 0
-
-    def counted_rasterizer(*args, **kwargs):
-        nonlocal rasterized_count
-        rasterized_count += 1
-
-    monkeypatch.setattr(
-        renderer,
-        "_rasterize_triangle",
-        counted_rasterizer
-    )
-
-    renderer.draw_mesh(mesh)
-
-    assert rasterized_count == expected_count
 
 
 def test_draw_mesh_preserves_mesh_data(renderer):
@@ -614,3 +567,366 @@ def test_draw_mesh_from_obj(renderer):
 
     # Verify that the depth buffer was updated.
     assert np.any(renderer.z_buffer != empty_depth)
+
+
+@pytest.mark.parametrize(
+    "depths, near, expected_count",
+    [
+        # All vertices in front.
+        ((2.0, 2.0, 2.0), 1.0, 1),
+
+        # One vertex behind.
+        ((0.5, 2.0, 2.0), 1.0, 2),
+
+        # Two vertices behind.
+        ((0.5, 0.5, 2.0), 1.0, 1),
+
+        # All vertices behind.
+        ((0.5, 0.5, 0.5), 1.0, 0),
+
+        # All vertices exactly on the near plane.
+        ((1.0, 1.0, 1.0), 1.0, 1),
+
+        # One vertex on the plane, one in front,
+        # and one behind.
+        ((1.0, 2.0, 0.5), 1.0, 1),
+
+        # Zero and negative depths.
+        ((0.0, -1.0, 2.0), 1.0, 1),
+
+        # Non-default near-plane distance.
+        ((1.5, 3.0, 3.0), 2.0, 2),
+    ]
+)
+
+
+def test_draw_mesh_near_plane_clipping(
+    renderer, monkeypatch, depths, near, expected_count
+):
+    renderer.camera.x = 0
+    renderer.camera.y = 0
+    renderer.camera.z = 0
+
+    renderer.camera.yaw_angle = 0
+    renderer.camera.pitch_angle = 0
+
+    renderer.near = near
+
+    mesh = Mesh(
+        [
+            [-1, -1, depths[0]],
+            [ 1, -1, depths[1]],
+            [ 0,  1, depths[2]],
+        ],
+        [[0, 1, 2]]
+    )
+
+    rasterized_triangles = []
+
+    def counted_rasterizer(v1, v2, v3, **kwargs):
+        rasterized_triangles.append((v1, v2, v3))
+
+    monkeypatch.setattr(
+        renderer,
+        "_rasterize_triangle",
+        counted_rasterizer
+    )
+
+    with np.errstate(all="raise"):
+        renderer.draw_mesh(mesh)
+
+    assert len(rasterized_triangles) == expected_count
+
+    # Every rasterized vertex must be on or in front
+    # of the near plane and have finite coordinates.
+    for triangle in rasterized_triangles:
+        for vertex in triangle:
+
+            assert vertex.z >= near
+
+            assert np.all(np.isfinite([
+                vertex.x,
+                vertex.y,
+                vertex.z
+            ]))
+
+def test_draw_mesh_does_not_project_hidden_vertices(
+    renderer, monkeypatch
+):
+    renderer.camera.x = 0
+    renderer.camera.y = 0
+    renderer.camera.z = 0
+    renderer.camera.yaw_angle = 0
+    renderer.camera.pitch_angle = 0
+
+    renderer.near = 1.0
+
+    mesh = Mesh(
+        [
+            [-0.3, -0.3, 0.0],
+            [ 0.3, -0.3, 2.0],
+            [ 0.0,  0.3, 2.0],
+        ],
+        [[0, 1, 2]]
+    )
+
+    original_batch = renderer._project_camera_batch
+    original_scalar = renderer.project_3d
+
+    batch_vertices = []
+    scalar_vertices = []
+
+    def checked_batch(vertices):
+
+        assert np.all(vertices[:, 2] >= renderer.near)
+
+        batch_vertices.extend(vertices.copy())
+
+        return original_batch(vertices)
+
+    def checked_scalar(point):
+
+        assert point.z >= renderer.near
+
+        scalar_vertices.append(
+            (point.x, point.y, point.z)
+        )
+
+        return original_scalar(point)
+
+    monkeypatch.setattr(
+        renderer,
+        "_project_camera_batch",
+        checked_batch
+    )
+
+    monkeypatch.setattr(
+        renderer,
+        "project_3d",
+        checked_scalar
+    )
+
+    with np.errstate(all="raise"):
+        renderer.draw_mesh(mesh)
+
+    # Two original visible vertices.
+    assert len(batch_vertices) == 2
+
+    # Two newly generated intersection vertices.
+    assert len(scalar_vertices) == 2
+
+    # Both generated vertices lie on the near plane.
+    assert all(
+        vertex[2] == renderer.near
+        for vertex in scalar_vertices
+    )
+
+def test_draw_mesh_reuses_clipped_intersection_vertices(
+    renderer, monkeypatch
+):
+    renderer.camera.x = 0
+    renderer.camera.y = 0
+    renderer.camera.z = 0
+    renderer.camera.yaw_angle = 0
+    renderer.camera.pitch_angle = 0
+
+    renderer.near = 1.0
+
+    mesh = Mesh(
+        [
+            [-0.3, -0.3, 0.0],  # A: behind
+            [ 0.3, -0.3, 2.0],  # B: visible
+            [ 0.3,  0.3, 2.0],  # C: visible
+            [-0.3,  0.3, 0.0],  # D: behind
+        ],
+        [
+            [0, 1, 2],
+            [0, 2, 3],
+        ]
+    )
+
+    original_batch = renderer._project_camera_batch
+    original_scalar = renderer.project_3d
+
+    batch_vertices = []
+    intersection_vertices = []
+    rasterized_triangles = []
+
+    def counted_batch(vertices):
+        batch_vertices.extend(vertices.copy())
+        return original_batch(vertices)
+
+    def counted_scalar(point):
+
+        intersection_vertices.append(
+            (point.x, point.y, point.z)
+        )
+
+        return original_scalar(point)
+
+    def counted_rasterizer(v1, v2, v3, **kwargs):
+
+        rasterized_triangles.append((v1, v2, v3))
+
+    monkeypatch.setattr(
+        renderer,
+        "_project_camera_batch",
+        counted_batch
+    )
+
+    monkeypatch.setattr(
+        renderer,
+        "project_3d",
+        counted_scalar
+    )
+
+    monkeypatch.setattr(
+        renderer,
+        "_rasterize_triangle",
+        counted_rasterizer
+    )
+
+    renderer.draw_mesh(mesh)
+
+    # Two original visible vertices.
+    assert len(batch_vertices) == 2
+
+    # Exactly three unique intersection vertices.
+    assert len(intersection_vertices) == 3
+
+    # Verify that no intersection was projected twice.
+    assert len(set(intersection_vertices)) == 3
+
+    # First face produces two triangles.
+    # Second face produces one triangle.
+    assert len(rasterized_triangles) == 3
+
+
+
+@pytest.mark.parametrize("color", [None, (200, 100, 50)])
+def test_draw_mesh_clipped_faces_preserve_shading(
+    renderer, monkeypatch, color
+):
+    renderer.camera.x = 0
+    renderer.camera.y = 0
+    renderer.camera.z = 0
+    renderer.camera.yaw_angle = 0
+    renderer.camera.pitch_angle = 0
+
+    renderer.near = 1.0
+
+    mesh = Mesh(
+        [
+            [-0.3, -0.3, 0.5],
+            [ 0.3, -0.3, 2.0],
+            [ 0.0,  0.3, 2.0],
+        ],
+        [[0, 1, 2]]
+    )
+
+    rasterized_shades = []
+
+    def capture_shading(
+        v1, v2, v3, char=None, color=None, **kwargs
+    ):
+        rasterized_shades.append((char, color))
+
+    monkeypatch.setattr(
+        renderer,
+        "_rasterize_triangle",
+        capture_shading
+    )
+
+    renderer.draw_mesh(mesh, color=color)
+
+    # One original face is split into two triangles.
+    assert len(rasterized_shades) == 2
+
+    # Both triangles inherit the same original face shading.
+    assert rasterized_shades[0] == rasterized_shades[1]
+
+    char, shaded_color = rasterized_shades[0]
+
+    if color is None:
+        assert char is not None
+        assert shaded_color is None
+    else:
+        assert char is None
+        assert shaded_color is not None
+        assert all(0 <= c <= 255 for c in shaded_color)
+
+
+@pytest.mark.parametrize(
+    "depths",
+    [
+        (2.0, 2.0, 2.0),  # Fully visible
+        (0.5, 2.0, 2.0),  # One vertex behind
+        (0.5, 0.5, 2.0),  # Two vertices behind
+    ]
+)
+def test_draw_mesh_matches_draw_triangle(renderer, depths):
+
+    renderer.camera.x = 0
+    renderer.camera.y = 0
+    renderer.camera.z = 0
+    renderer.camera.yaw_angle = 0
+    renderer.camera.pitch_angle = 0
+
+    renderer.near = 1.0
+
+    mesh = Mesh(
+        [
+            [-0.3, -0.3, depths[0]],
+            [ 0.0,  0.3, depths[1]],
+            [ 0.3, -0.3, depths[2]],
+        ],
+        [[0, 1, 2]]
+    )
+
+    # Render using our optimized mesh pipeline.
+    renderer.clear_grid()
+    renderer.draw_mesh(mesh)
+
+    mesh_grid = renderer.grid.copy()
+    mesh_depth = renderer.z_buffer.copy()
+
+    # Ensure the mesh actually rendered something.
+    assert np.any(np.isfinite(mesh_depth))
+
+    # Calculate the equivalent flat Lambert shade.
+    normal = mesh.face_normals[0]
+    ambient = renderer.light.ambient
+
+    intensity = np.clip(
+        ambient + (1 - ambient) * max(
+            0.0,
+            np.dot(normal, renderer.light.direction)
+        ),
+        0.0,
+        1.0
+    )
+
+    char = get_lambert_char(intensity)
+
+    # Render the same geometry using the upstream pipeline.
+    renderer.clear_grid()
+
+    renderer.draw_triangle(
+        Point3d(*mesh.vertices[0]),
+        Point3d(*mesh.vertices[1]),
+        Point3d(*mesh.vertices[2]),
+        char=char
+    )
+
+    # Both rendering paths should produce equivalent results.
+    np.testing.assert_array_equal(
+        mesh_grid,
+        renderer.grid
+    )
+
+    np.testing.assert_allclose(
+        mesh_depth,
+        renderer.z_buffer,
+        rtol=1e-9,
+        atol=1e-9
+    )

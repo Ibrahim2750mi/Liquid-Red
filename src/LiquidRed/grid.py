@@ -1,26 +1,276 @@
+from functools import wraps
+from inspect import signature
+from math import isfinite
+from numbers import Real
+from typing import Any
+import os
+import sys
+
 import numpy as np
 
 from .geometry import Point3d, compute_surface_normal, get_lambert_char, point_position_wrt_line
 from .light import Light
 
 
+def _is_finite_point(point: Point3d) -> bool:
+    """Return True if all coordinates of ``point`` are finite numbers."""
+    return isfinite(point.x) and isfinite(point.y) and isfinite(point.z)
+
+
+def _validate_near(near: float) -> float:
+    """Validate and convert ``near`` into a positive finite float."""
+    if isinstance(near, (bool, np.bool_)) or not isinstance(near, Real):
+        raise ValueError(f"near must be a positive finite number, got {near!r}")
+    try:
+        value = float(near)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(f"near must be a positive finite number, got {near!r}") from error
+    if not np.isfinite(value) or value <= 0.0:
+        raise ValueError(f"near must be a positive finite number, got {near!r}")
+    return value
+
+
+def interpolate_attribute(attr_a: Any, attr_b: Any, t: float) -> Any:
+    """
+    Linearly interpolate a scalar, tuple/list, or ndarray attribute at ``t``.
+
+    Parameters
+    ----------
+    attr_a, attr_b : float, tuple, list, np.ndarray, or None
+        Attribute values at the edge start and end vertices.
+    t : float
+        Interpolation fraction in ``[0, 1]`` along ``attr_a -> attr_b``.
+
+    Returns
+    -------
+    Any
+        Interpolated attribute value (computed in float for integer arrays).
+    """
+    if attr_a is None and attr_b is None:
+        return None
+    if isinstance(attr_a, np.ndarray) and isinstance(attr_b, np.ndarray):
+        if attr_a.shape != attr_b.shape:
+            raise ValueError(f"ndarray attribute shapes differ: {attr_a.shape} vs {attr_b.shape}")
+        if not (
+            (np.issubdtype(attr_a.dtype, np.integer) or np.issubdtype(attr_a.dtype, np.floating))
+            and (np.issubdtype(attr_b.dtype, np.integer) or np.issubdtype(attr_b.dtype, np.floating))
+        ):
+            raise TypeError(f"Unsupported ndarray dtypes: {attr_a.dtype} and {attr_b.dtype}")
+        arr_a = np.asarray(attr_a, dtype=float)
+        return arr_a + float(t) * (np.asarray(attr_b, dtype=float) - arr_a)
+    if isinstance(attr_a, (tuple, list)) and isinstance(attr_b, (tuple, list)):
+        seq_type = list if isinstance(attr_a, list) else tuple
+        return seq_type(interpolate_attribute(a, b, t) for a, b in zip(attr_a, attr_b, strict=True))
+    if (
+        isinstance(attr_a, (Real, np.number))
+        and not isinstance(attr_a, (bool, np.bool_))
+        and isinstance(attr_b, (Real, np.number))
+        and not isinstance(attr_b, (bool, np.bool_))
+    ):
+        fa, fb = float(attr_a), float(attr_b)
+        return fa + float(t) * (fb - fa)
+    raise TypeError(f"Unsupported or mismatched attribute types: {type(attr_a).__name__} and {type(attr_b).__name__}")
+
+
+def _intersect_near_edge(
+    s: Point3d,
+    ds: float,
+    e: Point3d,
+    de: float,
+    near: float,
+) -> tuple[Point3d, float, bool]:
+    """Compute canonical near-plane intersection ``(point, t, swapped)`` for edge ``s -> e``."""
+    if (s.z, s.x, s.y) <= (e.z, e.x, e.y):
+        lo, d_lo, hi, d_hi, swapped = s, ds, e, de, False
+    else:
+        lo, d_lo, hi, d_hi, swapped = e, de, s, ds, True
+    t = min(1.0, max(0.0, d_lo / (d_lo - d_hi)))
+    point = Point3d(lo.x + t * (hi.x - lo.x), lo.y + t * (hi.y - lo.y), float(near))
+    return point, t, swapped
+
+
+def _clip_polygon_near(
+    poly: tuple[Point3d, Point3d, Point3d],
+    near: float,
+    attrs: tuple[Any, Any, Any] | None = None,
+) -> list[Any]:
+    """Clip a triangle against ``z >= near`` and optionally interpolate vertex attributes."""
+    near_val = _validate_near(near)
+    if not all(_is_finite_point(p) for p in poly):
+        return []
+    dists = [p.z - near_val for p in poly]
+    if all(d >= 0.0 for d in dists):
+        tri = (poly[0], poly[1], poly[2])
+        return [(tri, tuple(attrs))] if attrs is not None else [tri]
+    if all(d <= 0.0 for d in dists):
+        return []
+
+    out_pts: list[Point3d] = []
+    out_attrs: list[Any] = []
+
+    def _emit_intersection(s: Point3d, ds: float, e: Point3d, de: float, attr_s: Any, attr_e: Any) -> None:
+        pt, t, swapped = _intersect_near_edge(s, ds, e, de, near_val)
+        out_pts.append(pt)
+        if attrs is not None:
+            interp = interpolate_attribute(attr_e, attr_s, t) if swapped else interpolate_attribute(attr_s, attr_e, t)
+            out_attrs.append(interp)
+
+    for i in range(3):
+        j = (i + 1) % 3
+        s, ds = poly[i], dists[i]
+        e, de = poly[j], dists[j]
+        attr_s = attrs[i] if attrs is not None else None
+        attr_e = attrs[j] if attrs is not None else None
+        s_in, e_in = ds >= 0.0, de >= 0.0
+        if s_in and e_in:
+            out_pts.append(e)
+            if attrs is not None:
+                out_attrs.append(attr_e)
+        elif s_in and not e_in:
+            if ds > 0.0:
+                _emit_intersection(s, ds, e, de, attr_s, attr_e)
+        elif not s_in and e_in:
+            if de > 0.0:
+                _emit_intersection(s, ds, e, de, attr_s, attr_e)
+            out_pts.append(e)
+            if attrs is not None:
+                out_attrs.append(attr_e)
+
+    if len(out_pts) < 3:
+        return []
+    if attrs is not None:
+        return [
+            ((out_pts[0], out_pts[i], out_pts[i + 1]), (out_attrs[0], out_attrs[i], out_attrs[i + 1]))
+            for i in range(1, len(out_pts) - 1)
+        ]
+    return [(out_pts[0], out_pts[i], out_pts[i + 1]) for i in range(1, len(out_pts) - 1)]
+
+
+def clip_triangle_near(
+    v1: Point3d,
+    v2: Point3d,
+    v3: Point3d,
+    near: float = 0.1,
+) -> list[tuple[Point3d, Point3d, Point3d]]:
+    """
+    Clip a camera-space triangle against ``z >= near``, preserving winding order.
+
+    Parameters
+    ----------
+    v1, v2, v3 : Point3d
+        Triangle vertices in camera space.
+    near : float, optional
+        Positive near-plane distance along camera ``+z``. Default is ``0.1``.
+
+    Returns
+    -------
+    list of tuple[Point3d, Point3d, Point3d]
+        Zero, one, or two camera-space triangles in ``z >= near``.
+    """
+    return _clip_polygon_near((v1, v2, v3), near)
+
+
+def clip_triangle_attributes(
+    v1: Point3d,
+    v2: Point3d,
+    v3: Point3d,
+    attrs: tuple[Any, Any, Any],
+    near: float = 0.1,
+) -> list[tuple[tuple[Point3d, Point3d, Point3d], tuple[Any, Any, Any]]]:
+    """
+    Clip a camera-space triangle against ``z >= near`` and interpolate attributes.
+
+    Parameters
+    ----------
+    v1, v2, v3 : Point3d
+        Triangle vertices in camera space.
+    attrs : tuple of (Any, Any, Any)
+        Per-vertex attributes ``(attr1, attr2, attr3)`` interpolated with the same ``t``.
+    near : float, optional
+        Positive near-plane distance along camera ``+z``. Default is ``0.1``.
+
+    Returns
+    -------
+    list of tuple[tuple[Point3d, Point3d, Point3d], tuple[Any, Any, Any]]
+        List of ``(triangle_vertices, triangle_attributes)`` pairs.
+    """
+    if not isinstance(attrs, (tuple, list)) or len(attrs) != 3:
+        raise ValueError(f"attrs must be a tuple or list of 3 items, got {attrs!r}")
+    return _clip_polygon_near((v1, v2, v3), near, attrs=tuple(attrs))
+
+
 def project(func):
     """
-    Decorator to project 3D input points to 2D screen space before rendering.
-
-    This applies ``Renderer.plot_point`` to all positional arguments.
+    Clip ``draw_triangle``/``draw_line`` against ``self.near`` and project to screen space.
 
     Parameters
     ----------
     func : callable
-        Rendering function that operates on projected points.
+        Renderer primitive method expecting screen-space ``Point3d`` arguments.
 
     Returns
     -------
     callable
-        Wrapped function with automatic projection.
+        Wrapped method forwarding all extra positional and keyword arguments.
     """
+    sig = signature(func)
+    param_names = tuple(sig.parameters)[1:]
+    func_name = func.__name__
+
+    def _call_with(self, bound, pts, rest, kwargs):
+        if bound is None:
+            return func(self, *pts, *rest, **kwargs)
+        for idx, pt in enumerate(pts):
+            bound.arguments[param_names[idx]] = pt
+        return func(*bound.args, **bound.kwargs)
+
+    @wraps(func)
     def wrapper(self, *args, **kwargs):
+        if func_name == "draw_triangle":
+            if len(args) >= 3:
+                w1, w2, w3, rest, bound = args[0], args[1], args[2], args[3:], None
+            else:
+                bound = sig.bind(self, *args, **kwargs)
+                w1, w2, w3 = (bound.arguments[k] for k in param_names[:3])
+                rest = ()
+            c1, c2, c3 = self.world_to_camera(w1), self.world_to_camera(w2), self.world_to_camera(w3)
+            if not (_is_finite_point(c1) and _is_finite_point(c2) and _is_finite_point(c3)):
+                return None
+            near = self._near
+            if c1.z >= near and c2.z >= near and c3.z >= near:
+                p1, p2, p3 = self.project_3d(c1), self.project_3d(c2), self.project_3d(c3)
+                if _is_finite_point(p1) and _is_finite_point(p2) and _is_finite_point(p3):
+                    return _call_with(self, bound, (p1, p2, p3), rest, kwargs)
+                return None
+            if c1.z <= near and c2.z <= near and c3.z <= near:
+                return None
+            proj_cache: dict[tuple[float, float, float], Point3d] = {}
+            for tri in clip_triangle_near(c1, c2, c3, near=near):
+                pts = []
+                for p in tri:
+                    key = (p.x, p.y, p.z)
+                    if key not in proj_cache:
+                        proj_cache[key] = self.project_3d(p)
+                    pts.append(proj_cache[key])
+                if all(_is_finite_point(p) for p in pts):
+                    _call_with(self, bound, pts, rest, kwargs)
+            return None
+
+        if func_name == "draw_line":
+            if len(args) >= 2:
+                w1, w2, rest, bound = args[0], args[1], args[2:], None
+            else:
+                bound = sig.bind(self, *args, **kwargs)
+                w1, w2 = bound.arguments[param_names[0]], bound.arguments[param_names[1]]
+                rest = ()
+            c1, c2 = self.world_to_camera(w1), self.world_to_camera(w2)
+            if not (_is_finite_point(c1) and _is_finite_point(c2)) or c1.z < self._near or c2.z < self._near:
+                return None
+            p1, p2 = self.project_3d(c1), self.project_3d(c2)
+            if _is_finite_point(p1) and _is_finite_point(p2):
+                return _call_with(self, bound, (p1, p2), rest, kwargs)
+            return None
+
         arg_list = [self.plot_point(arg) for arg in args]
         return func(self, *arg_list, **kwargs)
 
@@ -44,6 +294,9 @@ class Renderer:
         Width of the rendering grid.
     canvas_height : int
         Height of the rendering grid.
+    near : float, optional
+        Positive distance to the near clipping plane along camera ``+z``.
+        Default is ``0.1``.
 
     Attributes
     ----------
@@ -53,16 +306,21 @@ class Renderer:
         3D ``uint8`` RGB buffer of shape ``(canvas_height, canvas_width, 3)``
         (``H * W * 3`` bytes, e.g. 62,208 bytes at 192x108). Written alongside
         ``grid`` via a single masked assignment when ``color=`` is provided.
+    color_mask : np.ndarray
+        Pixels explicitly drawn in RGB, including black, that override the palette.
     z_buffer : np.ndarray
         Depth buffer storing nearest z-values per pixel.
     overlay_mask : np.ndarray or None
         Boolean array marking HUD pixels, or ``None`` before the overlay pass.
     """
 
-    def __init__(self, camera, light_direction_vector, canvas_width, canvas_height):
+    def __init__(self, camera, light_direction_vector, canvas_width, canvas_height, near=0.1):
+        self._near = _validate_near(near)
         self.grid = np.full((canvas_height, canvas_width), " ", dtype="<U1")
         self.camera = camera
-        self.light = light_direction_vector if isinstance(light_direction_vector, Light) else Light(light_direction_vector)
+        self.light = (
+            light_direction_vector if isinstance(light_direction_vector, Light) else Light(light_direction_vector)
+        )
         self.light_direction_vector = self.light.direction
         self.z_buffer = np.full((canvas_height, canvas_width), np.inf, dtype=float)
 
@@ -72,21 +330,73 @@ class Renderer:
         self._raster_y = np.arange(canvas_height)[:, None]
 
         self.color = np.zeros((canvas_height, canvas_width, 3), dtype=np.uint8)
+        self.color_mask = np.zeros(self.grid.shape, dtype=bool)
         self.overlay_mask = None
 
-    def clear_grid(self, background=(0,0,0)):
+    def clear_grid(self, background=None):
         """
         End the overlay pass, clear the grid, reset the z-buffer, and fill ``color``.
 
         Parameters
         ----------
         background : tuple of int, optional
-            RGB fill value ``(r, g, b)`` for ``color``. Defaults to ``(0, 0, 0)``.
+            RGB fill value. Omit to clear to black and allow the window's
+            palette to supply its own background.
         """
         self.grid[:] = " "
         self.z_buffer[:] = np.inf
-        self.color[:] = background
+        self.color[:] = 0 if background is None else background
+        self.color_mask.fill(background is not None)
         self.overlay_mask = None
+
+    def draw_sky(self, stops=None, horizon=True):
+        """
+        Fill the color buffer with a vertical sky gradient.
+
+        Parameters
+        ----------
+        stops : list of tuple, optional
+            Gradient stops as (position, RGB color) pairs.
+        horizon : bool, optional
+            Anchor the gradient to the camera's horizon.
+        """
+        if stops is None:
+            stops = [
+                (0.0, (30, 80, 160)),
+                (0.5, (100, 170, 220)),
+                (1.0, (200, 220, 240)),
+            ]
+
+        stops = sorted(stops, key=lambda stop: stop[0])
+
+        if len(stops) < 2:
+            raise ValueError("At least two gradient stops are required")
+
+        rows = np.arange(self.canvas_height, dtype=float)
+
+        if horizon:
+            fov_deg = self.camera.effective_fov(self.canvas_width)
+            focal_px = (self.canvas_width / 2.0) / np.tan(
+                np.radians(fov_deg) / 2.0
+            )
+            horizon_row = self.camera.horizon_row(
+                self.canvas_height, focal_px
+            )
+            positions = (rows - horizon_row) / self.canvas_height + 0.5
+        else:
+            positions = rows / max(self.canvas_height - 1, 1)
+
+        positions = np.clip(positions, 0.0, 1.0)
+
+        stop_positions = np.array([stop[0] for stop in stops])
+        colors = np.array([stop[1] for stop in stops], dtype=float)
+
+        for channel in range(3):
+            self.color[:, :, channel] = np.interp(
+                positions[:, None], stop_positions, colors[:, channel]
+            ).astype(np.uint8)
+
+        self.color_mask[:] = True
 
     def begin_overlay(self):
         """
@@ -123,6 +433,7 @@ class Renderer:
 
         self.begin_overlay()
         self.color[top:bottom, left:right] = color
+        self.color_mask[top:bottom, left:right] = True
         self.overlay_mask[top:bottom, left:right] = True
 
     def draw_bar(self, x, y, w, h, value, color, background):
@@ -165,20 +476,68 @@ class Renderer:
             self.draw_rect(x, y, w, h, border)
             self.draw_rect(x + 1, y + 1, w - 2, h - 2, color)
 
-    def show_grid(self):
+    def to_image(self):
         """
-        Render the grid to the terminal.
+        Capture the RGB buffer without creating a window or importing SDL.
+
+        Returns
+        -------
+        np.ndarray
+            Independent ``uint8`` snapshot of shape ``(height, width, 3)``.
+            Character-only draws have no RGB value of their own.
         """
-        lines = []
-        width = 2 * self.canvas_width + 3
-        lines.append("-" * width)
+        return self.color.copy()
 
-        for row in self.grid:
-            lines.append("| " + " ".join(row) + " |")
+    def _rgb_rows(self, truecolor):
+        """Yield luminance glyphs, optionally wrapped in 24-bit foreground escapes."""
+        ramp = np.array(list(" .:-=+*#%@"))
+        luminance = self.color @ np.array([0.2126, 0.7152, 0.0722])
+        indices = np.rint(luminance * (len(ramp) - 1) / 255).astype(int)
+        rows = ramp[indices]
+        characters = (self.grid != " ") & ~self.color_mask
+        rows[characters] = self.grid[characters]
+        for y, row in enumerate(rows):
+            if not truecolor:
+                yield " ".join(row)
+                continue
+            cells = []
+            for x, glyph in enumerate(row):
+                if characters[y, x]:
+                    cells.append("\033[0m" + glyph)
+                else:
+                    r, g, b = self.color[y, x]
+                    cells.append(f"\033[38;2;{r};{g};{b}m{glyph}")
+            yield " ".join(cells) + "\033[0m"
 
-        lines.append("-" * width)
+    def show_grid(self, color=False):
+        """
+        Print the character grid or a luminance-based view of the RGB buffer.
 
-        print("\033[H", end="")  # reset cursor
+        Parameters
+        ----------
+        color : bool, optional
+            Request 24-bit foreground colors. Unsupported terminals, redirected
+            output and a nonempty ``NO_COLOR`` use monochrome glyphs.
+        """
+        term = os.environ.get("TERM", "").lower()
+        interactive = sys.stdout.isatty() and term != "dumb"
+        if color:
+            truecolor = interactive and not os.environ.get("NO_COLOR") and (
+                os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
+                or term.endswith("-direct")
+                or "WT_SESSION" in os.environ
+            )
+            rows = self._rgb_rows(truecolor)
+        else:
+            rows = (" ".join(row) for row in self.grid)
+
+        border = "-" * (2 * self.canvas_width + 3)
+        lines = [border]
+        lines.extend(f"| {row} |" for row in rows)
+        lines.append(border)
+
+        if interactive:
+            print("\033[H", end="")  # reset cursor
         print("\n".join(lines))
 
     @property
@@ -191,7 +550,12 @@ class Renderer:
 
     def project_3d(self, point):
         """
-        Project a 3D point onto the 2D screen using perspective projection.
+        Project a 3D camera-space point onto the 2D screen using perspective projection.
+
+        Notes
+        -----
+        Divides directly by ``point.z`` (no near clamp): ``z < 0`` divides by signed
+        negative depth, and ``z == 0`` yields ``inf``/``nan`` with a NumPy warning.
 
         Parameters
         ----------
@@ -205,7 +569,7 @@ class Renderer:
         """
         fov_deg = self.camera.effective_fov(self.canvas_width)
         focal_px = (self.canvas_width / 2.0) / np.tan(np.radians(fov_deg) / 2.0)
-        base = max(point.z, 0.01)
+        base = point.z
 
         screen_x = point.x * focal_px / base + self.canvas_width / 2.0
         screen_y = point.y * focal_px / base + self.canvas_height / 2.0
@@ -255,15 +619,41 @@ class Renderer:
 
         return visible
 
+    @property
+    def near(self) -> float:
+        """Positive near-plane distance along camera ``+z``."""
+        return self._near
+
+    @near.setter
+    def near(self, value: float) -> None:
+        self._near = _validate_near(value)
+
+    def world_to_camera(self, p: Point3d) -> Point3d:
+        """
+        Transform a world-space point into camera space (translation, yaw, pitch).
+
+        Parameters
+        ----------
+        p : Point3d
+            Input point in world space.
+
+        Returns
+        -------
+        Point3d
+            Point in camera space (eye at origin, ``+z`` straight ahead).
+        """
+        return self.camera.pitch(
+            self.camera.yaw(
+                Point3d(p.x - self.camera.x, p.y - self.camera.y, p.z - self.camera.z)
+            )
+        )
+
     def plot_point(self, p):
         """
-        Transform a world-space point into screen-space.
+        Transform a world-space point into screen space.
 
-        Applies:
-        - camera translation
-        - yaw rotation
-        - pitch rotation
-        - perspective projection
+        Applies camera translation, yaw, pitch, and ``project_3d`` (signed divide
+        for ``z < 0`` and ``inf``/``nan`` for ``z == 0``).
 
         Parameters
         ----------
@@ -273,15 +663,17 @@ class Renderer:
         -------
         Point3d
         """
-        p = self.project_3d(
-            self.camera.pitch(
-                self.camera.yaw(
-                    Point3d(p.x - self.camera.x, p.y - self.camera.y, p.z - self.camera.z)
-                )
-            )
-        )
+        p = self.project_3d(self.world_to_camera(p))
 
         return Point3d(p.x, p.y, p.z)
+
+    def _write_pixels(self, y, x, char, color):
+        """Record the visible pixels and which source supplies their display color."""
+        if char is not None:
+            self.grid[y, x] = char
+        if color is not None:
+            self.color[y, x] = color
+        self.color_mask[y, x] = color is not None
 
     @project
     def draw_line(self, v1, v2, char=None, color=None):
@@ -308,10 +700,7 @@ class Renderer:
             if self.is_in_bounds(int(v1.x), int(v1.y)):
                 visible = self.is_visible(np.array([int(v1.x)]), np.array([int(v1.y)]), np.array([v1.z]))
                 if visible[0]:
-                    if char is not None:
-                        self.grid[int(v1.y), int(v1.x)] = char
-                    if color is not None:
-                        self.color[int(v1.y), int(v1.x)] = color
+                    self._write_pixels(int(v1.y), int(v1.x), char, color)
             return
 
         t = np.arange(steps + 1) / steps
@@ -322,10 +711,7 @@ class Renderer:
         in_bounds = self.is_in_bounds(xi, yi)
         xi, yi, zi = xi[in_bounds], yi[in_bounds], zi[in_bounds]
         visible = self.is_visible(xi, yi, zi)
-        if char is not None:
-            self.grid[yi[visible], xi[visible]] = char
-        if color is not None:
-            self.color[yi[visible], xi[visible]] = color
+        self._write_pixels(yi[visible], xi[visible], char, color)
 
     @project
     def draw_triangle(self, v1, v2, v3, char=None, color=None, depth_test=True):
@@ -405,6 +791,7 @@ class Renderer:
                 self.grid[region][inside] = char
             if color is not None:
                 self.color[region][inside] = color
+            self.color_mask[region][inside] = color is not None
             return
 
         e1 = (
@@ -415,10 +802,7 @@ class Renderer:
             (xs - v3.x) * (v1.y - v3.y)
             - (ys - v3.y) * (v1.x - v3.x)
         )
-        e3 = (
-            (xs - v1.x) * (v2.y - v1.y)
-            - (ys - v1.y) * (v2.x - v1.x)
-        )
+        e3 = area - e1 - e2
 
         if area > 0:
             inside = (
@@ -436,11 +820,18 @@ class Renderer:
         if char is None and color is None:
             char = "#"
 
-        inv_area = 1.0 / area
-        z = e1 * v1.z
-        z += e2 * v2.z
-        z += e3 * v3.z
-        z *= inv_area
+        inv_z1 = 1.0 / v1.z
+        inv_z2 = 1.0 / v2.z
+        inv_z3 = 1.0 / v3.z
+
+        inv_z1 = (inv_z1 - inv_z3) / area
+        inv_z2 = (inv_z2 - inv_z3) / area
+
+        inv_z = e1 * inv_z1
+        inv_z += e2 * inv_z2
+        inv_z += inv_z3
+
+        z = 1.0 / inv_z
 
         if self.overlay_mask is not None:
             visible = inside
@@ -458,6 +849,7 @@ class Renderer:
 
         if color is not None:
             self.color[region][visible] = color
+        self.color_mask[region][visible] = color is not None
 
     def draw_plane(self, v0, v1, v2, v3, char=None, color=None, two_sided=False, gamma=True):
         """

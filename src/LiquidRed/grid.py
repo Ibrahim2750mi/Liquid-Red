@@ -1141,6 +1141,67 @@ class Renderer:
             return
 
         # --------------------------------------------------
+        # 3b. Frustum culling (per-face)
+        # --------------------------------------------------
+        #
+        # Compute a bounding sphere for each face and cull
+        # faces that are entirely outside the view frustum.
+        # This is a conservative test: when in doubt, we draw.
+        #
+        # For each face, compute the bounding sphere from its
+        # three vertices in camera space, then test against
+        # the view frustum.
+
+        face_centers = np.empty((len(mesh.faces), 3), dtype=np.float64)
+        face_radii = np.empty(len(mesh.faces), dtype=np.float64)
+
+        for i, face in enumerate(mesh.faces):
+            if not np.all(finite[face]):
+                face_centers[i] = np.array([0.0, 0.0, 0.0])
+                face_radii[i] = -1.0  # Mark as invalid
+                continue
+
+            v0 = camera_vertices[face[0]]
+            v1 = camera_vertices[face[1]]
+            v2 = camera_vertices[face[2]]
+
+            # Compute bounding sphere center (centroid)
+            center = (v0 + v1 + v2) / 3.0
+
+            # Compute radius as max distance from centroid to vertices
+            r0 = np.linalg.norm(v0 - center)
+            r1 = np.linalg.norm(v1 - center)
+            r2 = np.linalg.norm(v2 - center)
+            radius = max(r0, r1, r2)
+
+            face_centers[i] = center
+            face_radii[i] = radius
+
+        # Conservative frustum culling using Camera.can_see()
+        # Build a mask of potentially visible faces.
+        frustum_visible = np.zeros(len(mesh.faces), dtype=bool)
+
+        for i, face in enumerate(mesh.faces):
+            if face_radii[i] < 0:
+                # Face has non-finite vertices, skip frustum test
+                # but let it through to the existing finite check
+                frustum_visible[i] = True
+                continue
+
+            # Use Camera.can_see() for conservative frustum culling
+            if self.camera.can_see(
+                Point3d(*face_centers[i]),
+                face_radii[i],
+                self.canvas_width,
+                self.canvas_height,
+                near=self.near
+            ):
+                frustum_visible[i] = True
+
+        # Combine with near-plane visibility
+        face_visible = frustum_visible
+
+        # --------------------------------------------------
         # 4. Vectorized perspective projection
         # --------------------------------------------------
 
@@ -1195,6 +1256,10 @@ class Renderer:
         # --------------------------------------------------
 
         for i, face in enumerate(mesh.faces):
+
+            # Frustum culling: skip faces outside the view frustum
+            if not face_visible[i]:
+                continue
 
             # Reject faces containing non-finite coordinates.
             if not np.all(finite[face]):

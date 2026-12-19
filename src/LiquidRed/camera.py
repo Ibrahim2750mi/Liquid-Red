@@ -321,15 +321,15 @@ class Camera:
         cam = self.world_to_camera(center)
 
         # base = distance from eye along view direction
-        # Eye is at z = -focal_length in camera space
-        base = cam.z + self.focal_length
+        # In the new API, the eye is at the origin in camera space
+        # (the camera is at origin looking down +z)
+        base = cam.z
 
-        # Focal length in pixels
-        focal_px = self.focal_length * self.zoom
+        # Use the new FOV-based API
+        fov_deg = self.effective_fov(canvas_width)
+        focal_px = (canvas_width / 2.0) / math.tan(math.radians(fov_deg) / 2.0)
 
         # Half-FOV angles
-        # tan(half_fov_x) = (canvas_width / 2) / focal_px
-        # tan(half_fov_y) = (canvas_height / 2) / focal_px
         half_fov_x = math.atan((canvas_width / 2.0) / focal_px)
         half_fov_y = math.atan((canvas_height / 2.0) / focal_px)
 

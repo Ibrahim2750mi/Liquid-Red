@@ -6,6 +6,7 @@ from .grid import Renderer
 from .mesh import Mesh as Mesh
 from .objects import Cube, Edge, Object
 from .light import Light
+from .particles import ParticleEmitter as ParticleEmitter
 
 
 def __getattr__(name):

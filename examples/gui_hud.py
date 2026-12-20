@@ -7,10 +7,12 @@ import numpy as np
 from LiquidRed import Camera, Cube, Renderer
 from LiquidRed.gui import Window
 
+ROUTE = np.array([(0, 2), (2, 0), (14, 0), (16, 2), (14, 6), (10, 6), (8, 4), (4, 6), (0, 6), (0, 2)])
 
-def draw_hud(renderer, health, energy):
+
+def draw_hud(renderer, health, energy, elapsed=0.0):
     """
-    Draw a fixed panel over the rotating cube.
+    Draw the status bars and a minimap with a moving dot and blinking checkpoint.
 
     Parameters
     ----------
@@ -18,6 +20,8 @@ def draw_hud(renderer, health, energy):
         Renderer containing the finished 3D scene.
     health, energy : float
         Fractions of the two bars to fill, from 0 to 1.
+    elapsed : float, optional
+        Seconds since the demo started.
     """
     green = (57, 226, 158)
     gold = (255, 193, 71)
@@ -31,6 +35,12 @@ def draw_hud(renderer, health, energy):
     renderer.draw_rect(9, 20, 6, 5, gold)
     renderer.draw_rect(15, 21, 1, 3, gold)
     renderer.draw_bar(20, 20, 52, 5, energy, gold, track)
+
+    segment = int(elapsed) % (len(ROUTE) - 1)
+    player = ROUTE[segment] + (elapsed % 1) * (ROUTE[segment + 1] - ROUTE[segment])
+    markers = [(14, 6, gold, True), (*player, green)]
+    renderer.draw_panel(134, 5, 53, 25, (14, 23, 40), border=(101, 131, 167))
+    renderer.draw_minimap(ROUTE, 136, 7, 49, 21, markers)
 
 
 def main():
@@ -56,10 +66,11 @@ def main():
                 energy = min(100, energy + 5)
 
             renderer.clear_grid()
-            camera.yaw_angle = 0.65 + (time.perf_counter() - start) * 0.6
+            elapsed = time.perf_counter() - start
+            camera.yaw_angle = 0.65 + elapsed * 0.6
             for face in cube.faces:
                 renderer.draw_plane(*face)
-            draw_hud(renderer, health / 100, energy / 100)
+            draw_hud(renderer, health / 100, energy / 100, elapsed)
             window.present()
             window.tick()
     finally:

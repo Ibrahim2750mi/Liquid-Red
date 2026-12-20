@@ -1,10 +1,12 @@
-from functools import wraps
-from inspect import signature
-from math import isfinite
-from numbers import Real
-from typing import Any
 import os
 import sys
+from functools import wraps
+from inspect import signature
+from itertools import pairwise
+from math import isfinite
+from numbers import Real
+from time import monotonic
+from typing import Any
 
 import numpy as np
 
@@ -475,6 +477,84 @@ class Renderer:
         else:
             self.draw_rect(x, y, w, h, border)
             self.draw_rect(x + 1, y + 1, w - 2, h - 2, color)
+
+    def draw_minimap(self, points, x, y, w, h, markers=(), *, color=(210, 230, 255)):
+        """
+        Fit a top-down track and its markers into a screen rectangle.
+
+        Parameters
+        ----------
+        points : array_like of shape (N, 2) or (N, 3)
+            Ordered world positions (x, z) or (x, y, z). Height is ignored.
+            Repeat the first point at the end to close a loop.
+        x, y : int
+            Top-left pixel of the minimap.
+        w, h : int
+            Width and height in pixels. Nonpositive sizes draw nothing.
+        markers : iterable of tuples, optional
+            Each dot is (world_x, world_z, rgb) or (world_x, world_z, rgb, blink).
+            Set blink to True for half a second on and half a second off.
+        color : tuple of int, optional
+            RGB color of the track.
+
+        Notes
+        -----
+        Only the track sets the scale. World x increases rightward and z
+        downward. Both axes use the same pixels per world unit. A one-pixel
+        inset leaves room for dots where space permits. Empty tracks draw nothing.
+        """
+        if w <= 0 or h <= 0 or x >= self.canvas_width or y >= self.canvas_height or x + w <= 0 or y + h <= 0:
+            return
+        track = np.asarray(points, dtype=float)
+        if track.size == 0:
+            return
+        if track.ndim != 2 or track.shape[1] not in (2, 3) or not np.isfinite(track).all():
+            raise ValueError("points must be finite (x, z) or (x, y, z) positions")
+
+        track = track[:, [0, -1]]
+        minimum = track.min(axis=0)
+        span = track.max(axis=0) - minimum
+        size = np.array([w, h])
+        available = np.where(size >= 4, size - 3, size - 1)
+        varying = span > 0
+        scale = (available[varying] / span[varying]).min() if varying.any() else 1.0
+        offset = (size - 1 - scale * span) / 2
+
+        def project_to_map(positions):
+            return np.floor((positions - minimum) * scale + offset + 0.5).astype(int)
+
+        def paint(pixels, rgb):
+            cols, rows = pixels.T
+            inside = (cols >= 0) & (cols < w) & (rows >= 0) & (rows < h)
+            cols, rows = cols[inside] + x, rows[inside] + y
+            visible = self.is_in_bounds(cols, rows)
+            if visible.any():
+                self.begin_overlay()
+                cols, rows = cols[visible], rows[visible]
+                self._write_pixels(rows, cols, None, rgb)
+                self.overlay_mask[rows, cols] = True
+
+        pixels = project_to_map(track)
+        if len(pixels) == 1:
+            paint(pixels, color)
+        for start, end in pairwise(pixels):
+            steps = np.abs(end - start).max()
+            line = np.linspace(start, end, steps + 1)
+            paint(np.rint(line).astype(int), color)
+
+        blink_on = monotonic() % 1 < 0.5
+        dot = np.array([[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]])
+        for marker in markers:
+            if len(marker) not in (3, 4):
+                raise ValueError("markers must contain x, z, RGB and an optional blink flag")
+            world_x, world_z, rgb = marker[:3]
+            if not isfinite(world_x) or not isfinite(world_z):
+                raise ValueError("marker coordinates must be finite")
+            if len(marker) == 4 and marker[3] and not blink_on:
+                continue
+            center = project_to_map(np.array([world_x, world_z]))
+            if 0 <= center[0] < w and 0 <= center[1] < h:
+                paint(center + dot, rgb)
 
     def to_image(self):
         """

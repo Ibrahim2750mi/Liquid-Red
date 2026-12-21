@@ -13,6 +13,9 @@ import numpy as np
 from .geometry import Point3d, compute_surface_normal, get_lambert_char, point_position_wrt_line
 from .light import Light
 
+# Darkest lit character of the shading ramp; blob shadows use it on the character path.
+_DARKEST_CHAR = get_lambert_char(0.0)
+
 
 def _is_finite_point(point: Point3d) -> bool:
     """Return True if all coordinates of ``point`` are finite numbers."""
@@ -1575,3 +1578,155 @@ class Renderer:
         self.draw_triangle(bottom_left, bottom_right, top_right, char=char, color=color)
         self.draw_triangle(bottom_left, top_right, top_left, char=char, color=color)
         return True
+
+    def _shadow_coverage(self, triangles):
+        """
+        Find the pixels that world-space ``triangles`` cover and that are in front of a surface.
+
+        The triangles go through the normal ``draw_triangle`` path (near-plane clipping and
+        perspective-correct depth) but into scratch buffers, so the frame is left untouched.
+        A small depth bias stops the shadow from z-fighting with the ground it lies on, and
+        pixels where nothing has been drawn yet (infinite depth) are never covered.
+
+        Parameters
+        ----------
+        triangles : iterable of tuple of Point3d
+            Triangles in world space.
+
+        Returns
+        -------
+        np.ndarray
+            Boolean array of shape ``(canvas_height, canvas_width)``.
+        """
+        depth = self.z_buffer
+        scratch_depth = np.where(np.isfinite(depth), depth * (1.0 + 1e-4) + 1e-4, -np.inf)
+        scratch_grid = np.full(self.grid.shape, " ", dtype="<U1")
+        saved = (self.grid, self.color_mask, self.z_buffer, self.overlay_mask)
+        self.grid, self.color_mask, self.z_buffer, self.overlay_mask = (
+            scratch_grid,
+            np.zeros(self.grid.shape, dtype=bool),
+            scratch_depth,
+            None,
+        )
+        try:
+            for triangle in triangles:
+                self.draw_triangle(*triangle, char="*")  # "#" would skip the depth test
+        finally:
+            self.grid, self.color_mask, self.z_buffer, self.overlay_mask = saved
+        return scratch_grid != " "
+
+    def _darken(self, covered, factor):
+        """
+        Darken the pixels in ``covered``.
+
+        Pixels with an RGB color have it multiplied by ``factor``. Pixels shown through the
+        character palette get the darkest lit character instead.
+        """
+        rgb = covered & self.color_mask
+        if rgb.any():
+            self.color[rgb] = np.rint(self.color[rgb] * factor).astype(np.uint8)
+        plain = covered & ~self.color_mask
+        if plain.any():
+            self.grid[plain] = _DARKEST_CHAR
+
+    def draw_shadow(self, position, size, ground_y=0.0, darkness=0.5, shape="disc", soft=True, segments=16):
+        """
+        Draw a blob shadow on the ground plane below an object.
+
+        Call it right after drawing the ground and before drawing objects. The shadow
+        darkens what is already on the ground: RGB pixels are multiplied by
+        ``1 - darkness`` and character-palette pixels get the darkest shade. It is depth
+        tested against what has been drawn so far, so nearer surfaces hide it, and it
+        never writes to the depth buffer, so objects drawn afterwards still cover it.
+
+        Parameters
+        ----------
+        position : Point3d or sequence of 3 floats
+            World-space position of the object. Only ``x`` and ``z`` are used; the shadow
+            is placed at ``y = ground_y``.
+        size : float
+            Width of the shadow in world units (diameter of the disc, side of the square).
+            Must be positive and finite.
+        ground_y : float, optional
+            Height of the ground plane. Default is ``0``.
+        darkness : float, optional
+            Between ``0`` (no shadow) and ``1`` (black). Default is ``0.5``.
+        shape : {"disc", "quad"}, optional
+            A round blob or a flat square. Default is ``"disc"``.
+        soft : bool, optional
+            For discs, draw a lighter outer ring so the edge fades. The center gets the
+            full ``darkness``. Ignored for ``"quad"``. Default is ``True``.
+        segments : int, optional
+            Corners of the disc polygon, at least 3. Default is ``16``.
+
+        Returns
+        -------
+        int
+            Number of pixels that were darkened.
+
+        Raises
+        ------
+        ValueError
+            If an argument is invalid.
+        """
+        if shape not in ("disc", "quad"):
+            raise ValueError(f"shape must be 'disc' or 'quad', got {shape!r}")
+        if isinstance(size, (bool, np.bool_)) or not isinstance(size, Real) or not isfinite(size) or size <= 0:
+            raise ValueError(f"size must be a positive finite number, got {size!r}")
+        if isinstance(ground_y, (bool, np.bool_)) or not isinstance(ground_y, Real) or not isfinite(ground_y):
+            raise ValueError(f"ground_y must be a finite number, got {ground_y!r}")
+        if (
+            isinstance(darkness, (bool, np.bool_))
+            or not isinstance(darkness, Real)
+            or not isfinite(darkness)
+            or not 0.0 <= darkness <= 1.0
+        ):
+            raise ValueError(f"darkness must be between 0 and 1, got {darkness!r}")
+        if isinstance(segments, (bool, np.bool_)) or int(segments) != segments or segments < 3:
+            raise ValueError(f"segments must be an integer of at least 3, got {segments!r}")
+        if isinstance(position, Point3d):
+            cx, cz = position.x, position.z
+            finite = isfinite(position.x) and isfinite(position.y) and isfinite(position.z)
+        else:
+            if len(position) != 3:
+                raise ValueError("position must be a Point3d or have 3 coordinates (x, y, z)")
+            cx, cz = float(position[0]), float(position[2])
+            finite = all(isfinite(float(v)) for v in position)
+        if not finite:
+            raise ValueError(f"position must be finite, got {position!r}")
+        if darkness == 0.0:
+            return 0
+
+        half = size / 2.0
+        center = Point3d(cx, ground_y, cz)
+
+        def disc(radius):
+            angles = np.linspace(0.0, 2.0 * np.pi, int(segments), endpoint=False)
+            ring = [Point3d(cx + radius * np.cos(a), ground_y, cz + radius * np.sin(a)) for a in angles]
+            return [(center, ring[i], ring[(i + 1) % len(ring)]) for i in range(len(ring))]
+
+        full = 1.0 - darkness
+        if shape == "quad":
+            corners = [
+                Point3d(cx - half, ground_y, cz - half),
+                Point3d(cx + half, ground_y, cz - half),
+                Point3d(cx + half, ground_y, cz + half),
+                Point3d(cx - half, ground_y, cz + half),
+            ]
+            c0, c1, c2, c3 = corners
+            covered = self._shadow_coverage([(c0, c1, c2), (c0, c2, c3)])
+            self._darken(covered, full)
+            return int(covered.sum())
+
+        if not soft:
+            covered = self._shadow_coverage(disc(half))
+            self._darken(covered, full)
+            return int(covered.sum())
+
+        # Two layers whose factors multiply to ``1 - darkness`` in the middle.
+        layer = full**0.5
+        outer = self._shadow_coverage(disc(half))
+        inner = self._shadow_coverage(disc(half * 0.6))
+        self._darken(outer, layer)
+        self._darken(inner, layer)
+        return int(outer.sum())

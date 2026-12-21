@@ -76,7 +76,8 @@ def _reference_draw_triangle(renderer, w1, w2, w3, char=None, color=None):
     eps = -1e-9
     inside = (w1_b >= eps) & (w2_b >= eps) & (w3_b >= eps)
 
-    z = w1_b * v1.z + w2_b * v2.z + w3_b * v3.z
+    inv_z = w1_b / v1.z + w2_b / v2.z + w3_b / v3.z
+    z = 1.0 / inv_z
 
     abs_gy = gy[inside]
     abs_gx = gx[inside]

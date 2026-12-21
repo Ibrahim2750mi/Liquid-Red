@@ -1,6 +1,8 @@
 from collections import namedtuple
+import numpy as np
 
 from .geometry import Point3d
+from .mesh import Mesh
 
 Edge = namedtuple("Edge", ["start", "end"])
 
@@ -71,36 +73,63 @@ class Cube(Object):
         Edges connecting vertices (by index).
     faces : list[tuple[Point3d, Point3d, Point3d, Point3d]]
         Faces of the cube represented as quads (4 vertices each).
+    mesh : Mesh
+        Origin-centred indexed triangular geometry of the cube.
+    mesh_position : tuple of float
+        World-space translation offset used when rendering the
+        indexed mesh.
 
     Notes
     -----
     - Faces can be used for solid rendering.
     - Edges can be used for wireframe rendering.
+    - Cube uses Mesh.box() internally for its vertex geometry.
+    - The existing vertices, quadrilateral faces, edges and
+      collision bounds are preserved for backward compatibility.
     """
 
+    
     def __init__(self, size, cx=0, cy=0, cz=0):
-        s = size / 2
+
+        # Reuse the indexed box geometry provided by Mesh.
+        # The mesh remains centred at the local origin.
+        self.mesh = Mesh.box(size, size, size)
+
+        self.mesh_position = (cx, cy, cz)
+
+        # Convert mesh vertices into world-space Point3d objects
+        # to preserve the existing Cube interface.
+        world_vertices = (
+            self.mesh.vertices + np.asarray(self.mesh_position)
+        )
 
         self.vertices = [
-            Point3d(cx - s, cy - s, cz - s),
-            Point3d(cx + s, cy - s, cz - s),
-            Point3d(cx + s, cy + s, cz - s),
-            Point3d(cx - s, cy + s, cz - s),
-            Point3d(cx - s, cy - s, cz + s),
-            Point3d(cx + s, cy - s, cz + s),
-            Point3d(cx + s, cy + s, cz + s),
-            Point3d(cx - s, cy + s, cz + s),
+            Point3d(*vertex) for vertex in world_vertices
         ]
 
+        # Preserve the existing quadrilateral faces for
+        # backward compatibility with draw_plane().
         self.faces = [
-            (self.vertices[0], self.vertices[3], self.vertices[2], self.vertices[1]),
-            (self.vertices[4], self.vertices[5], self.vertices[6], self.vertices[7]),
-            (self.vertices[0], self.vertices[1], self.vertices[5], self.vertices[4]),
-            (self.vertices[2], self.vertices[3], self.vertices[7], self.vertices[6]),
-            (self.vertices[0], self.vertices[4], self.vertices[7], self.vertices[3]),
-            (self.vertices[1], self.vertices[2], self.vertices[6], self.vertices[5]),
+            (self.vertices[0], self.vertices[3],
+            self.vertices[2], self.vertices[1]),
+
+            (self.vertices[4], self.vertices[5],
+            self.vertices[6], self.vertices[7]),
+
+            (self.vertices[0], self.vertices[1],
+            self.vertices[5], self.vertices[4]),
+
+            (self.vertices[2], self.vertices[3],
+            self.vertices[7], self.vertices[6]),
+
+            (self.vertices[0], self.vertices[4],
+            self.vertices[7], self.vertices[3]),
+
+            (self.vertices[1], self.vertices[2],
+            self.vertices[6], self.vertices[5]),
         ]
 
+        # Preserve the original twelve wireframe edges.
         self.edges = [
             Edge(0, 1),
             Edge(1, 2),
@@ -118,8 +147,12 @@ class Cube(Object):
 
         super().__init__(self.vertices, self.edges)
 
+        # Preserve the existing AABB collision bounds.
+        s = size / 2
+
         self.min_x, self.max_x = cx - s, cx + s
         self.min_y, self.max_y = cy - s, cy + s
+        self.min_z, self.max_z = cz - s, cz + s
         self.min_z, self.max_z = cz - s, cz + s
 
     def check_collision(self, camera):

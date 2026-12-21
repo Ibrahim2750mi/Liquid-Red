@@ -64,6 +64,24 @@ distinguish RGB draws (including black) from character draws. In a window,
 the closest visible draw determines whether the pixel uses RGB or the
 character palette. HUD shapes draw over both.
 
+HUD minimap
+-----------
+
+Run ``python examples/gui_hud.py`` to see a green dot follow a track with
+a blinking gold checkpoint. Draw the minimap after the 3D scene each frame.
+The track sets the scale for both axes, so moving a marker leaves the map
+in place. Repeat the first point to close the track.
+
+.. code-block:: python
+
+   route = [(0, 0), (12, 0), (12, 4), (0, 4), (0, 0)]
+   markers = [(3, 0, (57, 226, 158)), (12, 4, (255, 193, 71), True)]
+   renderer.draw_panel(4, 4, 48, 24, (14, 23, 40))
+   renderer.draw_minimap(route, 5, 5, 46, 22, markers)
+
+Each marker contains world x, world z, an RGB color and an optional blink
+flag. A blinking dot alternates between visible and hidden every half second.
+
 Rendering without a window
 --------------------------
 

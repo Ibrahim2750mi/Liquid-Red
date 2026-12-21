@@ -167,6 +167,17 @@ class TestCameraFovAndLookAt(unittest.TestCase):
         self.assertAlmostEqual(renderer.vertical_fov, expected_vfov, places=6)
         self.assertAlmostEqual(cam.vertical_fov(2.0), expected_vfov, places=6)
 
+    def test_horizon_row_at_zero_pitch(self):
+        cam = Camera(position=(0, 0, 0), fov=90)
+        self.assertAlmostEqual(cam.horizon_row(80, 40), 40.0)
+
+    def test_horizon_row_moves_with_pitch(self):
+        cam = Camera(position=(0, 0, 0), fov=90)
+        cam.pitch_angle = np.radians(30)
+
+        expected = 40.0 - 40.0 * np.tan(np.radians(30))
+        self.assertAlmostEqual(cam.horizon_row(80, 40), expected)
+
     def test_eye_at_position_for_collision_and_depth(self):
         cam = Camera(position=(0.0, 0.0, 0.0), fov=75)
         cube = Cube(2.0, cx=0.0, cy=0.0, cz=0.0)

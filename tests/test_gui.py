@@ -156,3 +156,142 @@ def test_tick_returns_elapsed_time(window):
 
     assert dt == pytest.approx(0.05)
     assert window._t0 == 10.05
+
+
+def push_mouse_button_event(event_type, button, x=0, y=0):
+    event = sdl2.SDL_Event()
+    event.type = event_type
+    event.button.button = button
+    event.button.x = x
+    event.button.y = y
+    sdl2.SDL_PushEvent(event)
+
+
+def push_mouse_motion_event(x, y, xrel=0, yrel=0):
+    event = sdl2.SDL_Event()
+    event.type = sdl2.SDL_MOUSEMOTION
+    event.motion.x = x
+    event.motion.y = y
+    event.motion.xrel = xrel
+    event.motion.yrel = yrel
+    sdl2.SDL_PushEvent(event)
+
+
+def push_mouse_wheel_event(x=0, y=0, direction=None):
+    event = sdl2.SDL_Event()
+    event.type = sdl2.SDL_MOUSEWHEEL
+    event.wheel.x = x
+    event.wheel.y = y
+    event.wheel.direction = sdl2.SDL_MOUSEWHEEL_NORMAL if direction is None else direction
+    sdl2.SDL_PushEvent(event)
+
+
+def test_mouse_button_just_pressed_held_and_released(window):
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_BUTTON_LEFT)
+    window.poll()
+    assert window.mouse.held("left")
+    assert window.mouse.just_pressed("left")
+    assert not window.mouse.just_released("left")
+    assert "left" in window.mouse.buttons
+
+    window.poll()
+    assert window.mouse.held("left")
+    assert not window.mouse.just_pressed("left")
+
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONUP, sdl2.SDL_BUTTON_LEFT)
+    window.poll()
+    assert not window.mouse.held("left")
+    assert not window.mouse.just_pressed("left")
+    assert window.mouse.just_released("left")
+
+    window.poll()
+    assert not window.mouse.just_released("left")
+
+
+def test_mouse_delta_accumulates_and_resets(window):
+    push_mouse_motion_event(10, 10, xrel=3, yrel=-2)
+    push_mouse_motion_event(11, 14, xrel=1, yrel=4)
+    window.poll()
+    assert window.mouse.delta == (4, 2)
+
+    window.poll()
+    assert window.mouse.delta == (0, 0)
+
+
+def test_mouse_wheel_accumulates_flipped_and_resets(window):
+    push_mouse_wheel_event(x=0, y=1)
+    push_mouse_wheel_event(x=1, y=-2, direction=sdl2.SDL_MOUSEWHEEL_FLIPPED)
+    window.poll()
+    assert window.mouse.wheel == (-1, 3)
+
+    window.poll()
+    assert window.mouse.wheel == (0, 0)
+
+
+def test_mouse_focus_lost_clears_buttons(window):
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_BUTTON_RIGHT)
+    window.poll()
+    assert window.mouse.held("right")
+
+    event = sdl2.SDL_Event()
+    event.type = sdl2.SDL_WINDOWEVENT
+    event.window.event = sdl2.SDL_WINDOWEVENT_FOCUS_LOST
+    sdl2.SDL_PushEvent(event)
+    window.poll()
+    assert window.mouse.buttons == set()
+    assert not window.mouse.held("right")
+
+
+def test_mouse_ignores_unmapped_button(window):
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_BUTTON_X1)
+    window.poll()
+    assert window.mouse.buttons == set()
+
+
+def test_mouse_position_maps_window_pixels_to_canvas_cells(window):
+    # fixture canvas is 20x20; default scale = max(1, 768 // 20) = 38 -> 760x760 window
+    window.present()
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_BUTTON_LEFT, x=38 * 10 + 5, y=38 * 5 + 5)
+    window.poll()
+    assert window.mouse.position == (10, 5)
+
+
+def test_mouse_position_accounts_for_letterboxing_and_returns_none_in_bars(window):
+    sdl2.SDL_SetWindowSize(window._win, 400, 200)
+    window.present()
+
+    # 20x20 logical size inside 400x200 window -> 200x200 centered at x in [100, 300)
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_BUTTON_LEFT, x=200, y=100)
+    window.poll()
+    assert window.mouse.position == (10, 10)
+
+    # Left letterbox bar
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_BUTTON_LEFT, x=50, y=100)
+    window.poll()
+    assert window.mouse.position is None
+
+    # Right letterbox bar
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_BUTTON_LEFT, x=350, y=100)
+    window.poll()
+    assert window.mouse.position is None
+
+
+def test_mouse_position_negative_subpixel_returns_none(window):
+    def fake_to_logical(ren, wx, wy, lx_ptr, ly_ptr):
+        lx_ptr._obj.value = -0.3
+        ly_ptr._obj.value = 5.0
+
+    with patch("LiquidRed.gui.sdl2.SDL_RenderWindowToLogical", side_effect=fake_to_logical):
+        push_mouse_motion_event(0, 50)
+        window.poll()
+
+    assert window.mouse.position is None
+
+
+def test_set_relative_mouse_toggles_sdl_mode(window):
+    with patch("LiquidRed.gui.sdl2.SDL_SetRelativeMouseMode") as mock_set:
+        window.set_relative_mouse(True)
+        window.set_relative_mouse(False)
+
+    mock_set.assert_any_call(sdl2.SDL_TRUE)
+    mock_set.assert_any_call(sdl2.SDL_FALSE)

@@ -48,6 +48,11 @@ _KEYMAP = {
     sdl2.SDLK_UP: "up",
     sdl2.SDLK_DOWN: "down",
 }
+_BUTTONMAP = {
+    sdl2.SDL_BUTTON_LEFT: "left",
+    sdl2.SDL_BUTTON_MIDDLE: "middle",
+    sdl2.SDL_BUTTON_RIGHT: "right",
+}
 
 
 def make_lut(palette="red"):
@@ -70,6 +75,44 @@ def make_lut(palette="red"):
         t = 0.18 + 0.82 * i / (len(RAMP) - 2)  # darkest lit char is dim, not black
         lut[ord(ch)] = [int(c) for c in fn(t)]
     return lut
+
+
+class Mouse:
+    """
+    Mouse state tracked per frame by :class:`Window`.
+
+    Attributes
+    ----------
+    position : tuple[int, int] or None
+        Cursor position in canvas cells ``(x, y)``, or ``None`` when outside the
+        logical canvas (for example, in letterbox bars).
+    buttons : set[str]
+        Currently held mouse buttons (``"left"``, ``"middle"``, ``"right"``).
+    delta : tuple[int, int]
+        Accumulated ``(dx, dy)`` movement in pixels during the current frame.
+    wheel : tuple[int, int]
+        Accumulated ``(wx, wy)`` scroll wheel deltas during the current frame.
+    """
+
+    def __init__(self):
+        self.position = None
+        self.buttons = set()
+        self._just_pressed = set()
+        self._just_released = set()
+        self.delta = (0, 0)
+        self.wheel = (0, 0)
+
+    def held(self, button):
+        """Return True if the mouse button is currently held."""
+        return button in self.buttons
+
+    def just_pressed(self, button):
+        """Return True if the mouse button was pressed during the current frame."""
+        return button in self._just_pressed
+
+    def just_released(self, button):
+        """Return True if the mouse button was released during the current frame."""
+        return button in self._just_released
 
 
 class Window:
@@ -117,6 +160,7 @@ class Window:
         self.lut = make_lut(palette)
         self._frame_time = 1.0 / fps
         self._t0 = time.perf_counter()
+        self.mouse = Mouse()
 
         w, h = renderer.canvas_width, renderer.canvas_height
         scale = scale or max(1, 768 // w)
@@ -142,9 +186,22 @@ class Window:
         )
         self._event = sdl2.SDL_Event()
 
+    def _window_to_cell(self, wx, wy):
+        """Convert window pixel coordinates to canvas cell coordinates, or None in letterbox bars."""
+        lx = ctypes.c_float()
+        ly = ctypes.c_float()
+        sdl2.SDL_RenderWindowToLogical(self._ren, wx, wy, ctypes.byref(lx), ctypes.byref(ly))
+        if 0 <= lx.value < self.renderer.canvas_width and 0 <= ly.value < self.renderer.canvas_height:
+            return (int(lx.value), int(ly.value))
+        return None
+
+    def set_relative_mouse(self, enabled):
+        """Enable or disable SDL relative mouse mode (hidden cursor with movement deltas)."""
+        sdl2.SDL_SetRelativeMouseMode(sdl2.SDL_TRUE if enabled else sdl2.SDL_FALSE)
+
     def poll(self):
         """
-        Process window events and update :attr:`pressed`.
+        Process window events and update :attr:`pressed` and :attr:`mouse`.
 
         Returns
         -------
@@ -153,6 +210,9 @@ class Window:
         """
         running = True
         previous = self.pressed.copy()
+        prev_buttons = self.mouse.buttons.copy()
+        self.mouse.delta = (0, 0)
+        self.mouse.wheel = (0, 0)
         ev = self._event
 
         while sdl2.SDL_PollEvent(ctypes.byref(ev)):
@@ -166,11 +226,34 @@ class Window:
                     self.pressed.add(key)
             elif ev.type == sdl2.SDL_KEYUP:
                 self.pressed.discard(self.keymap.get(ev.key.keysym.sym))
+            elif ev.type == sdl2.SDL_MOUSEMOTION:
+                dx, dy = self.mouse.delta
+                self.mouse.delta = (dx + ev.motion.xrel, dy + ev.motion.yrel)
+                self.mouse.position = self._window_to_cell(ev.motion.x, ev.motion.y)
+            elif ev.type == sdl2.SDL_MOUSEBUTTONDOWN:
+                btn = _BUTTONMAP.get(ev.button.button)
+                if btn:
+                    self.mouse.buttons.add(btn)
+                self.mouse.position = self._window_to_cell(ev.button.x, ev.button.y)
+            elif ev.type == sdl2.SDL_MOUSEBUTTONUP:
+                self.mouse.buttons.discard(_BUTTONMAP.get(ev.button.button))
+                self.mouse.position = self._window_to_cell(ev.button.x, ev.button.y)
+            elif ev.type == sdl2.SDL_MOUSEWHEEL:
+                wx = ev.wheel.x
+                wy = ev.wheel.y
+                if ev.wheel.direction == sdl2.SDL_MOUSEWHEEL_FLIPPED:
+                    wx = -wx
+                    wy = -wy
+                cur_wx, cur_wy = self.mouse.wheel
+                self.mouse.wheel = (cur_wx + wx, cur_wy + wy)
             elif ev.type == sdl2.SDL_WINDOWEVENT and ev.window.event == sdl2.SDL_WINDOWEVENT_FOCUS_LOST:
                 self.pressed.clear()  # no stuck keys after alt-tab
-        
+                self.mouse.buttons.clear()
+
         self.just_pressed_keys = self.pressed - previous
-        self.just_released_keys = previous - self.pressed        
+        self.just_released_keys = previous - self.pressed
+        self.mouse._just_pressed = self.mouse.buttons - prev_buttons
+        self.mouse._just_released = prev_buttons - self.mouse.buttons
         return running
     
     def held(self, key):

@@ -70,6 +70,69 @@ class TestColorBuffer(unittest.TestCase):
         np.testing.assert_array_equal(r.color[cy, cx], near_color)
         self.assertAlmostEqual(r.z_buffer[cy, cx], 5)
 
+    def test_perspective_correct_depth_interpolation(self):
+        r = make_renderer(64, 48)
+        focal_px = (64 / 2) / np.tan(
+            np.radians(r.camera.effective_fov(64)) / 2
+        )
+
+        def point_at_screen(x, y, z):
+            return Point3d(
+                (x - 32) * z / focal_px,
+                (y - 24) * z / focal_px,
+                z,
+            )
+
+        v1 = point_at_screen(12, 24, 2)
+        v2 = point_at_screen(52, 12, 50)
+        v3 = point_at_screen(52, 36, 50)
+
+        r.draw_triangle(v1, v2, v3, color=(220, 30, 40))
+
+        expected_depth = 1 / ((0.5 / 2) + (0.25 / 50) + (0.25 / 50))
+
+        self.assertAlmostEqual(
+            r.z_buffer[24, 32],
+            expected_depth,
+            delta=expected_depth * 0.01,
+        )
+
+    def test_ground_occludes_farther_box_at_midpoint(self):
+        r = make_renderer(64, 48)
+        focal_px = (64 / 2) / np.tan(
+            np.radians(r.camera.effective_fov(64)) / 2
+        )
+
+        def point_at_screen(x, y, z):
+            return Point3d(
+                (x - 32) * z / focal_px,
+                (y - 24) * z / focal_px,
+                z,
+            )
+
+        # Ground quad: depth changes from 2 to 50.
+        v0 = point_at_screen(12, 12, 2)
+        v1 = point_at_screen(52, 12, 50)
+        v2 = point_at_screen(52, 36, 50)
+        v3 = point_at_screen(12, 36, 2)
+
+        ground_color = (220, 30, 40)
+        box_color = (30, 140, 220)
+
+        r.draw_triangle(v0, v1, v2, color=ground_color)
+        r.draw_triangle(v0, v2, v3, color=ground_color)
+
+        # A farther box surface covering the midpoint.
+        box = (
+            point_at_screen(30, 22, 10),
+            point_at_screen(34, 22, 10),
+            point_at_screen(32, 26, 10),
+        )
+        r.draw_triangle(*box, color=box_color)
+
+        np.testing.assert_array_equal(r.color[24, 32], ground_color)
+        self.assertAlmostEqual(r.z_buffer[24, 32], 3.84615, delta=0.04)
+
     def test_char_path_unchanged_without_color(self):
         r = make_renderer(64, 48)
         cx, cy = 32, 24
@@ -196,6 +259,44 @@ class TestColorBuffer(unittest.TestCase):
                 r.grid == "X",
                 old_triangle_coverage(width, height, *projected),
             )
+
+    def test_draw_sky_fills_color_buffer_with_gradient(self):
+        r = make_renderer(64, 48)
+        stops = [
+            (0.0, (0, 0, 255)),
+            (0.5, (0, 255, 0)),
+            (1.0, (255, 0, 0)),
+        ]
+
+        r.draw_sky(stops=stops, horizon=False)
+
+        np.testing.assert_array_equal(r.color[0, 0], (0, 0, 255))
+        np.testing.assert_array_equal(r.color[47, 0], (255, 0, 0))
+        self.assertTrue(r.color_mask.all())
+
+
+    def test_draw_sky_does_not_modify_depth_buffer(self):
+        r = make_renderer()
+        original_depth = r.z_buffer.copy()
+
+        r.draw_sky()
+
+        np.testing.assert_array_equal(r.z_buffer, original_depth)
+
+
+    def test_horizon_row_matches_distant_point_projection(self):
+        r = make_renderer(160, 80)
+        r.camera.pitch_angle = 0.2
+
+        fov_deg = r.camera.effective_fov(r.canvas_width)
+        focal_px = (r.canvas_width / 2.0) / np.tan(
+            np.radians(fov_deg) / 2.0
+        )
+
+        expected_row = r.camera.horizon_row(r.canvas_height, focal_px)
+        distant_point = r.plot_point(Point3d(0, 0, 1_000_000))
+
+        self.assertAlmostEqual(expected_row, distant_point.y, delta=1.0)
 
 if __name__ == "__main__":
     unittest.main()

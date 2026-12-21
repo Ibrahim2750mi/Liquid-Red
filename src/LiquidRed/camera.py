@@ -167,6 +167,24 @@ class Camera:
         half_hfov_rad = np.radians(self._fov) / 2.0
         return 2.0 * float(np.degrees(np.arctan(np.tan(half_hfov_rad) / aspect_ratio)))
 
+    def horizon_row(self, canvas_height, focal_px):
+        """
+        Calculate the screen row of the horizon for the current camera pitch.
+
+        Parameters
+        ----------
+        canvas_height : int
+            Canvas height in pixels.
+        focal_px : float
+            Vertical focal length in pixels.
+        """
+        if canvas_height <= 0:
+            raise ValueError("canvas_height must be positive")
+        if focal_px <= 0:
+            raise ValueError("focal_px must be positive")
+
+        return canvas_height / 2.0 - focal_px * np.tan(self.pitch_angle)
+
     def look_at(self, target):
         """
         Aim the camera so that ``target`` projects to the center of the screen.
@@ -312,6 +330,7 @@ class Camera:
             self.jump = now
 
 
+
 class FlyController:
     """
     Controller that converts keyboard input into time-based camera movement.
@@ -367,3 +386,88 @@ class FlyController:
             camera.pitch_angle = min(
                 1.4, camera.pitch_angle + self.turn_rate * dt
             )
+
+
+class FollowCamera:
+    """
+    Camera controller that smoothly follows a target from behind.
+
+    Parameters
+    ----------
+    camera : Camera
+        Camera instance to control.
+    distance : float
+        Distance behind the target. Default is 6.
+    height : float
+        Height above the target. Default is 2.5.
+    lag : float
+        Exponential smoothing rate. Default is 7.
+    """
+
+    def __init__(self, camera, distance=6, height=2.5, lag=7):
+        self.camera = camera
+        self.distance = distance
+        self.height = height
+        self.lag = lag
+
+        self._position = np.array(camera.position, dtype=float)
+        self._heading = camera.yaw_angle
+
+    @staticmethod
+    def _wrap_angle(angle):
+        """Wrap an angle to the range [-pi, pi)."""
+        return (angle + np.pi) % (2 * np.pi) - np.pi
+
+    def update(self, target_position, target_heading, dt):
+        """
+        Smoothly follow a target using frame-rate-independent smoothing.
+
+        Parameters
+        ----------
+        target_position : sequence of 3 floats
+            Target position (x, y, z).
+        target_heading : float
+            Target heading in radians.
+        dt : float
+            Time elapsed since the previous update.
+        """
+        target_position = np.asarray(target_position, dtype=float)
+
+        if target_position.shape != (3,):
+            raise ValueError("target_position must have 3 coordinates")
+
+        if dt < 0:
+            raise ValueError("dt must not be negative")
+
+        fraction = 1.0 - np.exp(-self.lag * dt)
+
+        # Calculate the desired camera position behind the target.
+        desired_position = target_position + np.array([
+            -self.distance * np.sin(target_heading),
+            self.height,
+            -self.distance * np.cos(target_heading),
+        ])
+
+        # Smooth the camera position.
+        self._position += (desired_position - self._position) * fraction
+
+        # Smooth heading using the shortest angular path.
+        heading_difference = self._wrap_angle(
+            target_heading - self._heading
+        )
+        self._heading += heading_difference * fraction
+        self._heading = self._wrap_angle(self._heading)
+
+        self.camera.position = self._position
+        self.camera.yaw_angle = self._heading
+
+        # Keep the camera looking towards the target vertically.
+        dx = target_position[0] - self.camera.x
+        dy = target_position[1] - self.camera.y
+        dz = target_position[2] - self.camera.z
+
+        self.camera.pitch_angle = float(
+            np.arctan2(dy, np.hypot(dx, dz))
+        )
+
+        return self.camera

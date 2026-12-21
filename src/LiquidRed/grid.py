@@ -1,10 +1,12 @@
-from functools import wraps
-from inspect import signature
-from math import isfinite
-from numbers import Real
-from typing import Any
 import os
 import sys
+from functools import wraps
+from inspect import signature
+from itertools import pairwise
+from math import isfinite
+from numbers import Real
+from time import monotonic
+from typing import Any
 
 import numpy as np
 
@@ -349,6 +351,55 @@ class Renderer:
         self.color_mask.fill(background is not None)
         self.overlay_mask = None
 
+    def draw_sky(self, stops=None, horizon=True):
+        """
+        Fill the color buffer with a vertical sky gradient.
+
+        Parameters
+        ----------
+        stops : list of tuple, optional
+            Gradient stops as (position, RGB color) pairs.
+        horizon : bool, optional
+            Anchor the gradient to the camera's horizon.
+        """
+        if stops is None:
+            stops = [
+                (0.0, (30, 80, 160)),
+                (0.5, (100, 170, 220)),
+                (1.0, (200, 220, 240)),
+            ]
+
+        stops = sorted(stops, key=lambda stop: stop[0])
+
+        if len(stops) < 2:
+            raise ValueError("At least two gradient stops are required")
+
+        rows = np.arange(self.canvas_height, dtype=float)
+
+        if horizon:
+            fov_deg = self.camera.effective_fov(self.canvas_width)
+            focal_px = (self.canvas_width / 2.0) / np.tan(
+                np.radians(fov_deg) / 2.0
+            )
+            horizon_row = self.camera.horizon_row(
+                self.canvas_height, focal_px
+            )
+            positions = (rows - horizon_row) / self.canvas_height + 0.5
+        else:
+            positions = rows / max(self.canvas_height - 1, 1)
+
+        positions = np.clip(positions, 0.0, 1.0)
+
+        stop_positions = np.array([stop[0] for stop in stops])
+        colors = np.array([stop[1] for stop in stops], dtype=float)
+
+        for channel in range(3):
+            self.color[:, :, channel] = np.interp(
+                positions[:, None], stop_positions, colors[:, channel]
+            ).astype(np.uint8)
+
+        self.color_mask[:] = True
+
     def begin_overlay(self):
         """
         Start drawing the HUD over the finished 3D scene.
@@ -426,6 +477,84 @@ class Renderer:
         else:
             self.draw_rect(x, y, w, h, border)
             self.draw_rect(x + 1, y + 1, w - 2, h - 2, color)
+
+    def draw_minimap(self, points, x, y, w, h, markers=(), *, color=(210, 230, 255)):
+        """
+        Fit a top-down track and its markers into a screen rectangle.
+
+        Parameters
+        ----------
+        points : array_like of shape (N, 2) or (N, 3)
+            Ordered world positions (x, z) or (x, y, z). Height is ignored.
+            Repeat the first point at the end to close a loop.
+        x, y : int
+            Top-left pixel of the minimap.
+        w, h : int
+            Width and height in pixels. Nonpositive sizes draw nothing.
+        markers : iterable of tuples, optional
+            Each dot is (world_x, world_z, rgb) or (world_x, world_z, rgb, blink).
+            Set blink to True for half a second on and half a second off.
+        color : tuple of int, optional
+            RGB color of the track.
+
+        Notes
+        -----
+        Only the track sets the scale. World x increases rightward and z
+        downward. Both axes use the same pixels per world unit. A one-pixel
+        inset leaves room for dots where space permits. Empty tracks draw nothing.
+        """
+        if w <= 0 or h <= 0 or x >= self.canvas_width or y >= self.canvas_height or x + w <= 0 or y + h <= 0:
+            return
+        track = np.asarray(points, dtype=float)
+        if track.size == 0:
+            return
+        if track.ndim != 2 or track.shape[1] not in (2, 3) or not np.isfinite(track).all():
+            raise ValueError("points must be finite (x, z) or (x, y, z) positions")
+
+        track = track[:, [0, -1]]
+        minimum = track.min(axis=0)
+        span = track.max(axis=0) - minimum
+        size = np.array([w, h])
+        available = np.where(size >= 4, size - 3, size - 1)
+        varying = span > 0
+        scale = (available[varying] / span[varying]).min() if varying.any() else 1.0
+        offset = (size - 1 - scale * span) / 2
+
+        def project_to_map(positions):
+            return np.floor((positions - minimum) * scale + offset + 0.5).astype(int)
+
+        def paint(pixels, rgb):
+            cols, rows = pixels.T
+            inside = (cols >= 0) & (cols < w) & (rows >= 0) & (rows < h)
+            cols, rows = cols[inside] + x, rows[inside] + y
+            visible = self.is_in_bounds(cols, rows)
+            if visible.any():
+                self.begin_overlay()
+                cols, rows = cols[visible], rows[visible]
+                self._write_pixels(rows, cols, None, rgb)
+                self.overlay_mask[rows, cols] = True
+
+        pixels = project_to_map(track)
+        if len(pixels) == 1:
+            paint(pixels, color)
+        for start, end in pairwise(pixels):
+            steps = np.abs(end - start).max()
+            line = np.linspace(start, end, steps + 1)
+            paint(np.rint(line).astype(int), color)
+
+        blink_on = monotonic() % 1 < 0.5
+        dot = np.array([[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]])
+        for marker in markers:
+            if len(marker) not in (3, 4):
+                raise ValueError("markers must contain x, z, RGB and an optional blink flag")
+            world_x, world_z, rgb = marker[:3]
+            if not isfinite(world_x) or not isfinite(world_z):
+                raise ValueError("marker coordinates must be finite")
+            if len(marker) == 4 and marker[3] and not blink_on:
+                continue
+            center = project_to_map(np.array([world_x, world_z]))
+            if 0 <= center[0] < w and 0 <= center[1] < h:
+                paint(center + dot, rgb)
 
     def to_image(self):
         """
@@ -753,10 +882,7 @@ class Renderer:
             (xs - v3.x) * (v1.y - v3.y)
             - (ys - v3.y) * (v1.x - v3.x)
         )
-        e3 = (
-            (xs - v1.x) * (v2.y - v1.y)
-            - (ys - v1.y) * (v2.x - v1.x)
-        )
+        e3 = area - e1 - e2
 
         if area > 0:
             inside = (
@@ -774,11 +900,18 @@ class Renderer:
         if char is None and color is None:
             char = "#"
 
-        inv_area = 1.0 / area
-        z = e1 * v1.z
-        z += e2 * v2.z
-        z += e3 * v3.z
-        z *= inv_area
+        inv_z1 = 1.0 / v1.z
+        inv_z2 = 1.0 / v2.z
+        inv_z3 = 1.0 / v3.z
+
+        inv_z1 = (inv_z1 - inv_z3) / area
+        inv_z2 = (inv_z2 - inv_z3) / area
+
+        inv_z = e1 * inv_z1
+        inv_z += e2 * inv_z2
+        inv_z += inv_z3
+
+        z = 1.0 / inv_z
 
         if self.overlay_mask is not None:
             visible = inside
@@ -945,3 +1078,569 @@ class Renderer:
                 if min_x <= point.x <= max_x and min_z <= point.z <= max_z:
                     px, py = map_point(point)
                     self.draw_rect(px, py, 1, 1, color)
+
+        
+    def _world_to_camera_batch(self, vertices):
+
+        relative = vertices - np.array([
+            self.camera.x,
+            self.camera.y,
+            self.camera.z
+        ])
+
+        x, y, z = relative.T
+
+        cy = np.cos(self.camera.yaw_angle)
+        sy = np.sin(self.camera.yaw_angle)
+
+        cp = np.cos(self.camera.pitch_angle)
+        sp = np.sin(self.camera.pitch_angle)
+
+        # Yaw
+        x1 = x * cy - z * sy
+        z1 = x * sy + z * cy
+
+        # Pitch
+        y2 = y * cp - z1 * sp
+        z2 = y * sp + z1 * cp
+
+        return np.column_stack((x1, y2, z2))
+
+
+    def _project_camera_batch(self, vertices):
+        """
+        Project an (n, 3) array of camera-space vertices
+        into screen space, preserving camera-space depth.
+
+        This is the vectorized equivalent of project_3d().
+
+        Near-plane clipping is handled separately before
+        rasterization. The projection denominator is not clamped.
+        """
+
+        # Calculate focal length once for the entire batch.
+        fov_deg = self.camera.effective_fov(
+            self.canvas_width
+        )
+
+        focal_px = (
+            (self.canvas_width / 2.0)
+            / np.tan(np.radians(fov_deg) / 2.0)
+        )
+
+        # Extract coordinate arrays.
+        x = vertices[:, 0]
+        y = vertices[:, 1]
+        z = vertices[:, 2]
+
+        # Direct perspective division, matching project_3d().
+        screen_x = (
+            x * focal_px / z
+            + self.canvas_width / 2.0
+        )
+
+        screen_y = (
+            y * focal_px / z
+            + self.canvas_height / 2.0
+        )
+
+        # Preserve original camera-space depth.
+        return np.column_stack((screen_x, screen_y, z))
+
+    
+    def _rasterize_triangle(
+        self, v1, v2, v3,
+        char=None,
+        color=None,
+        depth_test=True
+    ):
+        """
+        Rasterize a triangle whose vertices are already projected.
+
+        Reuse the existing triangle rasterizer without invoking
+        its @project decorator, avoiding repeated camera-space
+        transformations, clipping and perspective projection.
+
+        Parameters
+        ----------
+        v1, v2, v3 : Point3d
+            Projected vertices containing screen-space x and y
+            coordinates and camera-space depth z.
+        char : str, optional
+            Fill character.
+        color : tuple of int, optional
+            RGB fill color.
+        depth_test : bool, optional
+            Enable or disable z-buffer depth testing.
+
+        Notes
+        -----
+        The caller is responsible for near-plane clipping
+        and projection before invoking this method.
+        """
+
+        return self.draw_triangle.__wrapped__(
+            self,
+            v1,
+            v2,
+            v3,
+            char=char,
+            color=color,
+            depth_test=depth_test
+        )
+
+
+    
+    def draw_mesh(
+    self,
+    mesh,
+    position=(0, 0, 0),
+    color=None,
+    shading="flat",
+    cull="none"
+):
+        """
+        Render an indexed mesh using vectorized vertex transformation,
+        shared perspective projection and near-plane clipping.
+
+        Original mesh vertices are transformed and projected in batches.
+        Shared vertices reuse their projected coordinates across faces.
+
+        Triangles intersecting the near plane are clipped in camera
+        space. Newly generated intersection vertices are projected
+        and cached for reuse.
+
+        Parameters
+        ----------
+        mesh : Mesh
+            Indexed triangular mesh with vertices, faces,
+            cached face normals and optional RGB colors.
+        position : tuple of float, optional
+            World-space translation offset (x, y, z).
+        color : tuple of int, optional
+            RGB override for the entire mesh. If None, the mesh's
+            per-mesh or per-face colors are used. If neither exists,
+            ASCII Lambert shading is used.
+        shading : str, optional
+            Shading mode. Currently supports "flat".
+        cull : str, optional
+            Culling mode. Currently supports "none".
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        The original mesh geometry is not modified.
+
+        Near-plane clipping uses the renderer's configurable near
+        distance and preserves the original triangle's shading.
+
+        General model transformations and back-face culling will
+        be integrated when their corresponding features land.
+        """
+
+        # Validate supported rendering modes.
+        if shading != "flat":
+            raise NotImplementedError(
+                "Only flat shading is currently supported"
+            )
+
+        # (#37): Integrate back-face culling.
+        if cull != "none":
+            raise NotImplementedError(
+                "Back-face culling is not yet supported"
+            )
+
+        if len(mesh.faces) == 0:
+            return
+
+        # --------------------------------------------------
+        # 1. Model space -> World space
+        # --------------------------------------------------
+
+        # (#15): Replace with the general Transform system.
+        world_vertices = mesh.vertices + np.asarray(
+            position, dtype=float
+        )
+
+        # --------------------------------------------------
+        # 2. World space -> Camera space
+        # --------------------------------------------------
+
+        camera_vertices = self._world_to_camera_batch(
+            world_vertices
+        )
+
+        # --------------------------------------------------
+        # 3. Classify vertices relative to the near plane
+        # --------------------------------------------------
+
+        near = self.near
+
+        # Reject non-finite camera-space coordinates.
+        finite = np.isfinite(camera_vertices).all(axis=1)
+
+        # Only vertices on or in front of the near plane
+        # may be projected directly.
+        valid = finite & (camera_vertices[:, 2] >= near)
+
+        if not np.any(valid):
+            return
+
+        # --------------------------------------------------
+        # 4. Vectorized perspective projection
+        # --------------------------------------------------
+
+        # Preserve the original vertex indexing.
+        projected_vertices = np.full_like(
+            camera_vertices, np.nan
+        )
+
+        # Project each original visible vertex exactly once.
+        projected_vertices[valid] = self._project_camera_batch(
+            camera_vertices[valid]
+        )
+
+        projected_points = [
+            Point3d(*vertex) if is_valid else None
+            for vertex, is_valid in zip(
+                projected_vertices, valid
+            )
+        ]
+
+        # The coordinate-based cache is initialized only when
+        # a triangle actually requires near-plane clipping.
+        #
+        # Fully visible meshes therefore avoid constructing
+        # an additional projection dictionary.
+        projection_cache = None
+
+        # --------------------------------------------------
+        # 5. Calculate flat Lambert lighting
+        # --------------------------------------------------
+
+        # Translation does not change surface normals.
+        # Both the cached normals and light direction are
+        # expressed in world space.
+
+        light_dir = self.light.direction
+        ambient = self.light.ambient
+
+        diffuse = np.maximum(
+            0.0,
+            mesh.face_normals @ light_dir
+        )
+
+        intensities = np.clip(
+            ambient + (1 - ambient) * diffuse,
+            0.0,
+            1.0
+        )
+
+        # --------------------------------------------------
+        # 6. Iterate over indexed triangular faces
+        # --------------------------------------------------
+
+        for i, face in enumerate(mesh.faces):
+
+            # Reject faces containing non-finite coordinates.
+            if not np.all(finite[face]):
+                continue
+
+            face_valid = valid[face]
+
+            # CASE 1: All vertices are behind the near plane.
+            if not np.any(face_valid):
+                continue
+
+            # CASE 2: All vertices are visible.
+            if np.all(face_valid):
+
+                # Reuse the original batch-projected vertices.
+                projected_triangles = [
+                    tuple(projected_points[j] for j in face)
+                ]
+
+            # CASE 3: Triangle intersects the near plane.
+            else:
+
+                # Reconstruct the original camera-space triangle.
+                camera_triangle = tuple(
+                    Point3d(*camera_vertices[j])
+                    for j in face
+                )
+
+                # Use the existing upstream clipping implementation.
+                clipped_triangles = clip_triangle_near(
+                    *camera_triangle,
+                    near=near
+                )
+
+                if not clipped_triangles:
+                    continue
+
+                # Initialize the cache with projections that have
+                # already been calculated in the vectorized batch.
+                if projection_cache is None:
+
+                    projection_cache = {
+                        tuple(camera_vertices[j]): projected_points[j]
+                        for j in np.flatnonzero(valid)
+                    }
+
+                projected_triangles = []
+
+                # Project the resulting clipped triangles.
+                for triangle in clipped_triangles:
+
+                    projected_triangle = []
+
+                    for point in triangle:
+
+                        key = (point.x, point.y, point.z)
+
+                        # Existing vertices reuse their original
+                        # batch projections.
+                        #
+                        # Newly generated near-plane intersections
+                        # are projected once and added to the cache.
+                        if key not in projection_cache:
+
+                            projection_cache[key] = (
+                                self.project_3d(point)
+                            )
+
+                        projected_triangle.append(
+                            projection_cache[key]
+                        )
+
+                    projected_triangles.append(
+                        tuple(projected_triangle)
+                    )
+
+            # --------------------------------------------------
+            # 7. Resolve base face color
+            # --------------------------------------------------
+
+            intensity = intensities[i]
+
+            # Explicit color overrides stored mesh colors.
+            if color is not None:
+                face_color = color
+
+            elif mesh.colors is None:
+                face_color = None
+
+            # Single RGB color for the entire mesh.
+            elif mesh.colors.ndim == 1:
+                face_color = mesh.colors
+
+            # Individual RGB color for each face.
+            else:
+                face_color = mesh.colors[i]
+
+            # --------------------------------------------------
+            # 8. Apply flat Lambert shading
+            # --------------------------------------------------
+
+            char = None
+            shaded_color = None
+
+            if face_color is None:
+
+                # ASCII shading path.
+                char = get_lambert_char(intensity)
+
+            else:
+
+                # RGB shading path, matching draw_plane().
+                base_color = np.asarray(
+                    face_color, dtype=float
+                ) / 255.0
+
+                # Convert RGB to approximate linear color space.
+                base_color = base_color ** 2.2
+
+                # Apply illumination and light color.
+                shaded = np.clip(
+                    base_color * intensity * self.light.color,
+                    0.0,
+                    1.0
+                )
+
+                # Convert back to display-encoded RGB.
+                shaded = shaded ** (1.0 / 2.2)
+
+                shaded_color = tuple(
+                    int(c) for c in np.clip(
+                        np.round(shaded * 255.0),
+                        0,
+                        255
+                    ).astype(np.uint8)
+                )
+
+            # --------------------------------------------------
+            # 9. Rasterize the resulting triangles
+            # --------------------------------------------------
+
+            # A face may now generate zero, one or two triangles.
+            # Every generated triangle inherits the original
+            # face's lighting intensity and color.
+
+            for triangle in projected_triangles:
+
+                # Match upstream's rejection of non-finite
+                # projected coordinates.
+                if not all(
+                    p is not None and _is_finite_point(p)
+                    for p in triangle
+                ):
+                    continue
+
+                v1, v2, v3 = triangle
+
+                # Already projected: bypass the @project decorator.
+                self._rasterize_triangle(
+                    v1,
+                    v2,
+                    v3,
+                    char=char,
+                    color=shaded_color
+                )
+
+    def _camera_axes(self):
+        """
+        Return the camera's right and up directions expressed in world space.
+
+        Returns
+        -------
+        tuple of np.ndarray
+            ``(right, up)`` unit vectors. ``up`` points toward screen-top, which is
+            negative ``y`` in this library.
+        """
+        yaw, pitch = self.camera.yaw_angle, self.camera.pitch_angle
+        cy, sy, cp, sp = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
+        yaw_matrix = np.array([[cy, 0.0, -sy], [0.0, 1.0, 0.0], [sy, 0.0, cy]])
+        pitch_matrix = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]])
+        # world_to_camera applies yaw first and pitch second, so undo pitch first and then yaw.
+        to_world = yaw_matrix.T @ pitch_matrix.T
+        return to_world @ np.array([1.0, 0.0, 0.0]), to_world @ np.array([0.0, -1.0, 0.0])
+
+    def billboard_corners(self, position, width, height, anchor="bottom", mode="cylindrical"):
+        """
+        Compute the four world-space corners of a camera-facing quad.
+
+        Parameters
+        ----------
+        position : Point3d or sequence of 3 floats
+            World-space anchor point of the billboard.
+        width, height : float
+            Size of the billboard in world units. Must be positive and finite.
+        anchor : {"bottom", "center"}, optional
+            ``"bottom"`` puts ``position`` at the middle of the bottom edge,
+            ``"center"`` puts it at the middle of the quad. Default is ``"bottom"``.
+        mode : {"cylindrical", "spherical"}, optional
+            ``"cylindrical"`` turns around the vertical axis only, so the quad
+            stays upright. ``"spherical"`` faces the camera fully. Default is
+            ``"cylindrical"``.
+
+        Returns
+        -------
+        list of Point3d
+            Corners in the order bottom-left, bottom-right, top-right, top-left,
+            as seen from the camera.
+
+        Raises
+        ------
+        ValueError
+            If ``anchor``, ``mode``, ``position``, ``width`` or ``height`` is invalid.
+        """
+        if anchor not in ("bottom", "center"):
+            raise ValueError(f"anchor must be 'bottom' or 'center', got {anchor!r}")
+        if mode not in ("cylindrical", "spherical"):
+            raise ValueError(f"mode must be 'cylindrical' or 'spherical', got {mode!r}")
+        for name, value in (("width", width), ("height", height)):
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real) or not isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be a positive finite number, got {value!r}")
+
+        if isinstance(position, Point3d):
+            base = np.array([position.x, position.y, position.z], dtype=float)
+        else:
+            if len(position) != 3:
+                raise ValueError("position must be a Point3d or have 3 coordinates (x, y, z)")
+            base = np.array([float(position[0]), float(position[1]), float(position[2])])
+        if not np.all(np.isfinite(base)):
+            raise ValueError(f"position must be finite, got {position!r}")
+
+        if mode == "cylindrical":
+            yaw = self.camera.yaw_angle
+            right = np.array([np.cos(yaw), 0.0, -np.sin(yaw)])
+            up = np.array([0.0, -1.0, 0.0])
+        else:
+            right, up = self._camera_axes()
+
+        half = right * (width / 2.0)
+        low = 0.0 if anchor == "bottom" else -height / 2.0
+        bottom = base + up * low
+        top = bottom + up * height
+        corners = (bottom - half, bottom + half, top + half, top - half)
+        return [Point3d(float(c[0]), float(c[1]), float(c[2])) for c in corners]
+
+    def draw_billboard(
+        self, position, width, height, color=None, anchor="bottom", mode="cylindrical", char=None
+    ):
+        """
+        Draw a flat camera-facing quad, such as a tree, sign or pickup.
+
+        The quad is drawn with two flat-colored triangles (no lighting), so it goes
+        through the normal near-plane clipping and depth test. Billboards whose
+        on-screen width would be under one pixel are skipped without rasterizing.
+
+        Parameters
+        ----------
+        position : Point3d or sequence of 3 floats
+            World-space anchor point.
+        width, height : float
+            Size in world units. Must be positive and finite.
+        color : tuple of int, optional
+            RGB color ``(r, g, b)``.
+        anchor : {"bottom", "center"}, optional
+            Which point of the quad sits at ``position``. Default is ``"bottom"``.
+        mode : {"cylindrical", "spherical"}, optional
+            ``"cylindrical"`` rotates around the vertical axis only and stays upright
+            (the camera's right vector in the ground plane is ``(cos(yaw), -sin(yaw))``).
+            ``"spherical"`` faces the camera fully. Default is ``"cylindrical"``.
+        char : str, optional
+            Fill character. Defaults to ``"@"`` when neither ``color`` nor ``char``
+            is given, because ``"#"`` bypasses the depth test.
+
+        Returns
+        -------
+        bool
+            ``True`` if the billboard was sent to the rasterizer, ``False`` if it was
+            culled for being smaller than one pixel.
+
+        Notes
+        -----
+        A billboard is smaller than one pixel when ``d > F * w``, where ``d`` is the
+        depth of its center, ``w`` its width and ``F`` the focal length in pixels.
+        Depth is interpolated across the quad from its corners like any other triangle.
+        """
+        corners = self.billboard_corners(position, width, height, anchor, mode)
+        if color is None and char is None:
+            char = "@"
+
+        center = Point3d(
+            sum(c.x for c in corners) / 4.0, sum(c.y for c in corners) / 4.0, sum(c.z for c in corners) / 4.0
+        )
+        depth = self.world_to_camera(center).z
+        focal_px = (self.canvas_width / 2.0) / np.tan(np.radians(self.camera.effective_fov(self.canvas_width)) / 2.0)
+        if depth > focal_px * width:
+            return False
+
+        bottom_left, bottom_right, top_right, top_left = corners
+        self.draw_triangle(bottom_left, bottom_right, top_right, char=char, color=color)
+        self.draw_triangle(bottom_left, top_right, top_left, char=char, color=color)
+        return True

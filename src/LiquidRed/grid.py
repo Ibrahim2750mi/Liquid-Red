@@ -1009,6 +1009,75 @@ class Renderer:
             two_sided,
             gamma,
         )
+        
+            def draw_minimap(self, points, x, y, w, h, markers=None):
+        """
+        Draw a top-down minimap using uniform scaling.
+
+        Parameters
+        ----------
+        points : list
+            Track points. Their x and z coordinates define the map.
+        x, y : int
+            Top-left position of the minimap.
+        w, h : int
+            Width and height of the minimap.
+        markers : list, optional
+            List of (Point3d, color) pairs.
+        """
+        if not points or w <= 2 or h <= 2:
+            return
+
+        margin = 1
+
+        min_x = min(point.x for point in points)
+        max_x = max(point.x for point in points)
+        min_z = min(point.z for point in points)
+        max_z = max(point.z for point in points)
+
+        dx = max_x - min_x
+        dz = max_z - min_z
+
+        map_w = w - 2 * margin - 1
+        map_h = h - 2 * margin - 1
+
+        if map_w < 0 or map_h < 0:
+            return
+
+        if dx == 0 and dz == 0:
+            scale = 1.0
+        elif dx == 0:
+            scale = map_h / dz
+        elif dz == 0:
+            scale = map_w / dx
+        else:
+            scale = min(map_w / dx, map_h / dz)
+
+        offset_x = (map_w - scale * dx) / 2
+        offset_z = (map_h - scale * dz) / 2
+
+        def map_point(point):
+            px = x + margin + round(
+                (point.x - min_x) * scale + offset_x
+            )
+            py = y + margin + round(
+                (point.z - min_z) * scale + offset_z
+            )
+            return px, py
+
+        self.begin_overlay()
+
+        track_color = (100, 180, 220)
+
+        for point in points:
+            px, py = map_point(point)
+            self.draw_rect(px, py, 1, 1, track_color)
+
+        if markers:
+            for point, color in markers:
+                if min_x <= point.x <= max_x and min_z <= point.z <= max_z:
+                    px, py = map_point(point)
+                    self.draw_rect(px, py, 1, 1, color)
 
         
     def _world_to_camera_batch(self, vertices):

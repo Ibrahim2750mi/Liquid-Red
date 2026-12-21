@@ -875,7 +875,8 @@ class Renderer:
             color,
             two_sided,
             gamma,
-        )draw_plane_yz()
+        )
+        
             def draw_minimap(self, points, x, y, w, h, markers=None):
         """
         Draw a top-down minimap using uniform scaling.

@@ -12,6 +12,7 @@ import numpy as np
 
 from .geometry import Point3d, compute_surface_normal, get_lambert_char, point_position_wrt_line
 from .light import Light
+from .transform import Transform, transform_normals, transform_points
 
 
 def _is_finite_point(point: Point3d) -> bool:
@@ -1123,13 +1124,14 @@ class Renderer:
 
     
     def draw_mesh(
-    self,
-    mesh,
-    position=(0, 0, 0),
-    color=None,
-    shading="flat",
-    cull="none"
-):
+        self,
+        mesh,
+        position=None,
+        color=None,
+        shading="flat",
+        cull="none",
+        transform=None,
+    ):
         """
         Render an indexed mesh using vectorized vertex transformation,
         shared perspective projection and near-plane clipping.
@@ -1146,8 +1148,10 @@ class Renderer:
         mesh : Mesh
             Indexed triangular mesh with vertices, faces,
             cached face normals and optional RGB colors.
-        position : tuple of float, optional
-            World-space translation offset (x, y, z).
+        position : tuple of float or Transform, optional
+            World-space translation offset ``(x, y, z)``. A :class:`Transform`
+            may also be passed here directly. Defaults to ``(0, 0, 0)`` when
+            neither ``position`` nor ``transform`` is provided.
         color : tuple of int, optional
             RGB override for the entire mesh. If None, the mesh's
             per-mesh or per-face colors are used. If neither exists,
@@ -1156,6 +1160,9 @@ class Renderer:
             Shading mode. Currently supports "flat".
         cull : str, optional
             Culling mode. Currently supports "none".
+        transform : Transform, optional
+            Model :class:`Transform` applied via ``world_matrix()`` (including
+            any parent chain). Cannot be combined with ``position``.
 
         Returns
         -------
@@ -1168,8 +1175,8 @@ class Renderer:
         Near-plane clipping uses the renderer's configurable near
         distance and preserves the original triangle's shading.
 
-        General model transformations and back-face culling will
-        be integrated when their corresponding features land.
+        Back-face culling will be integrated when its corresponding
+        feature lands.
         """
 
         # Validate supported rendering modes.
@@ -1184,6 +1191,17 @@ class Renderer:
                 "Back-face culling is not yet supported"
             )
 
+        if transform is not None and position is not None:
+            raise ValueError("Pass either transform or position, not both")
+
+        if isinstance(position, Transform):
+            transform = position
+            position = None
+        elif transform is not None and not isinstance(transform, Transform):
+            raise TypeError(
+                f"transform must be a Transform or None, got {type(transform).__name__}"
+            )
+
         if len(mesh.faces) == 0:
             return
 
@@ -1191,10 +1209,16 @@ class Renderer:
         # 1. Model space -> World space
         # --------------------------------------------------
 
-        # (#15): Replace with the general Transform system.
-        world_vertices = mesh.vertices + np.asarray(
-            position, dtype=float
-        )
+        if transform is not None:
+            model_matrix = transform.world_matrix()
+            world_vertices = transform_points(model_matrix, mesh.vertices)
+            world_normals = transform_normals(model_matrix, mesh.face_normals)
+        else:
+            offset = (0.0, 0.0, 0.0) if position is None else position
+            world_vertices = mesh.vertices + np.asarray(
+                offset, dtype=float
+            )
+            world_normals = mesh.face_normals
 
         # --------------------------------------------------
         # 2. World space -> Camera space
@@ -1261,7 +1285,7 @@ class Renderer:
 
         diffuse = np.maximum(
             0.0,
-            mesh.face_normals @ light_dir
+            world_normals @ light_dir
         )
 
         intensities = np.clip(

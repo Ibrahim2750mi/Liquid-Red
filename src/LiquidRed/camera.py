@@ -2,6 +2,7 @@ import numpy as np
 import warnings
 
 from .geometry import Point3d
+from .transform import compose_rigid, invert_rigid, rotation_matrix
 
 
 class Camera:
@@ -217,6 +218,18 @@ class Camera:
         self.yaw_angle = float(np.arctan2(dx, dz))
         self.pitch_angle = float(np.arctan2(dy, r_xz))
         return self
+
+    def view_matrix(self):
+        """
+        Return the 4x4 world-to-camera view matrix ``[R^T | -R^T t]``.
+
+        Built as the analytical inverse of the camera's rigid object-to-world
+        transform ``[R | t]`` using the same rotation primitives as
+        :class:`LiquidRed.Transform`.
+        """
+        r_cam_to_world = rotation_matrix(self.yaw_angle, self.pitch_angle, 0.0)
+        cam_to_world = compose_rigid(r_cam_to_world, self.position)
+        return invert_rigid(cam_to_world)
 
     def yaw(self, p):
         """

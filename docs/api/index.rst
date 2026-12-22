@@ -5,6 +5,7 @@ API Reference
    :maxdepth: 2
 
    camera
+   transform
    grid
    geometry
    objects

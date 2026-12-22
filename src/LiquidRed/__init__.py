@@ -7,6 +7,7 @@ from .mesh import Mesh as Mesh
 from .objects import Cube, Edge, Object
 from .light import Light
 from .particles import ParticleEmitter as ParticleEmitter
+from .transform import Transform
 
 
 def __getattr__(name):

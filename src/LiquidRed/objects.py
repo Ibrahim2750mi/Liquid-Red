@@ -32,7 +32,6 @@ class Object:
         self.vertices = vertices
         self.edges = edges
 
-
     def check_collision(self, camera):
         """
         Checks if collision between camera and object
@@ -168,6 +167,15 @@ class Cube(Object):
         bool
             True if the camera is inside the cube bounds.
         """
-        return (self.min_x - 0.5 < camera.x < self.max_x + 0.5 and
-                self.min_y - 0.5 < camera.y < self.max_y + 0.5 and
-                self.min_z - 0.5 < camera.z < self.max_z + 0.5)
+        from .collision import AABB, Circle, collide
+
+        if not (self.min_y - 0.5 < camera.y < self.max_y + 0.5):
+            return False
+        box = AABB(
+            min_x=self.min_x - 0.5,
+            max_x=self.max_x + 0.5,
+            min_z=self.min_z - 0.5,
+            max_z=self.max_z + 0.5,
+        )
+        probe = Circle(x=camera.x, z=camera.z, radius=1e-6)
+        return collide(probe, box) is not None

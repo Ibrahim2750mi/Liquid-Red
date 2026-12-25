@@ -251,6 +251,49 @@ def clip_triangle_attributes(
     return _clip_polygon_near((v1, v2, v3), near, attrs=tuple(attrs))
 
 
+_CULL_MODES = ("none", "back")
+
+
+def _check_cull(cull):
+    """
+    Validate a culling mode.
+
+    Parameters
+    ----------
+    cull : str
+        ``"none"`` draws every triangle, ``"back"`` skips triangles that face away from the camera.
+
+    Raises
+    ------
+    ValueError
+        If ``cull`` is not one of ``"none"`` or ``"back"``.
+    """
+    if cull not in _CULL_MODES:
+        raise ValueError(f"cull must be one of {_CULL_MODES}, got {cull!r}")
+
+
+def _is_back_facing(v1, v2, v3):
+    """
+    Tell whether a projected triangle faces away from the camera.
+
+    Winding convention: screen y grows downward, so a front-facing triangle (one whose
+    corners ``v1 -> v2 -> v3`` appear counter-clockwise on screen) has a positive
+    ``point_position_wrt_line(v1, v2, v3.x, v3.y)``. This matches the ``Mesh`` winding,
+    where the front normal is ``(v2 - v1) x (v3 - v1)``. A negative value means back-facing.
+
+    Parameters
+    ----------
+    v1, v2, v3 : Point3d
+        Screen-space vertices.
+
+    Returns
+    -------
+    bool
+        ``True`` if the triangle is back-facing (zero-area triangles are not).
+    """
+    return point_position_wrt_line(v1, v2, v3.x, v3.y) < 0
+
+
 def project(func):
     """
     Clip ``draw_triangle``/``draw_line`` against ``self.near`` and project to screen space.
@@ -941,7 +984,7 @@ class Renderer:
         self._write_pixels(yi[visible], xi[visible], char, color)
 
     @project
-    def draw_triangle(self, v1, v2, v3, char=None, color=None, depth_test=True):
+    def draw_triangle(self, v1, v2, v3, char=None, color=None, depth_test=True, cull="none"):
         """
         Rasterize a filled triangle using broadcast edge functions.
 
@@ -955,7 +998,17 @@ class Renderer:
             RGB color.
         depth_test : bool, optional
             Enable or disable z-buffer depth testing.
+        cull : {"none", "back"}, optional
+            ``"back"`` skips the triangle when it faces away from the camera, meaning its
+            corners ``v1 -> v2 -> v3`` appear clockwise on screen (negative
+            ``point_position_wrt_line(v1, v2, v3.x, v3.y)``). Default is ``"none"``.
+
+        Raises
+        ------
+        ValueError
+            If ``cull`` is not ``"none"`` or ``"back"``.
         """
+        _check_cull(cull)
         min_x = int(max(0, np.floor(min(v1.x, v2.x, v3.x))))
         max_x = int(min(self.canvas_width - 1, np.ceil(max(v1.x, v2.x, v3.x))))
         min_y = int(max(0, np.floor(min(v1.y, v2.y, v3.y))))
@@ -970,6 +1023,9 @@ class Renderer:
         area = point_position_wrt_line(v1, v2, v3.x, v3.y)
 
         if area == 0:
+            return
+
+        if cull == "back" and area < 0:
             return
 
         eps = -1e-9
@@ -1078,7 +1134,7 @@ class Renderer:
             self.color[region][visible] = color
         self.color_mask[region][visible] = color is not None
 
-    def draw_plane(self, v0, v1, v2, v3, char=None, color=None, two_sided=False, gamma=True):
+    def draw_plane(self, v0, v1, v2, v3, char=None, color=None, two_sided=False, gamma=True, cull="none"):
         """
         Draw a quadrilateral plane using two triangles with Lambert shading.
 
@@ -1090,7 +1146,13 @@ class Renderer:
             Override shading character.
         color : tuple of int, optional
             RGB color ``(r, g, b)`` written to ``self.color``.
+        cull : {"none", "back"}, optional
+            ``"back"`` skips the plane when it faces away from the camera. The front side is
+            the one where ``v0 -> v1 -> v2`` appears counter-clockwise on screen, the same
+            convention as :meth:`draw_triangle`. It is independent of ``two_sided``, which
+            only affects lighting. Default is ``"none"``.
         """
+        _check_cull(cull)
         normal = compute_surface_normal(v0, v1, v2)
         light_dir = self.light.direction
         if two_sided:
@@ -1115,8 +1177,8 @@ class Renderer:
                 shaded **= 1.0 / 2.2
             color = tuple(int(c) for c in np.clip(np.round(shaded * 255.0), 0, 255).astype(np.uint8))
 
-        self.draw_triangle(v0, v1, v2, char=char, color=color)
-        self.draw_triangle(v0, v2, v3, char=char, color=color)
+        self.draw_triangle(v0, v1, v2, char=char, color=color, cull=cull)
+        self.draw_triangle(v0, v2, v3, char=char, color=color, cull=cull)
 
     def draw_plane_xy(self, x0, x1, y0, y1, z, char=None, color=None, two_sided=False, gamma=True):
         """Draw a plane parallel to the XY plane."""
@@ -1330,8 +1392,10 @@ class Renderer:
             ASCII Lambert shading is used.
         shading : str, optional
             Shading mode. Currently supports "flat".
-        cull : str, optional
-            Culling mode. Currently supports "none".
+        cull : {"none", "back"}, optional
+            ``"back"`` skips triangles that face away from the camera (front is
+            counter-clockwise on screen, the ``Mesh`` winding convention). Default is
+            ``"none"``.
         transform : Transform, optional
             Model :class:`Transform` applied via ``world_matrix()`` (including
             any parent chain). Cannot be combined with ``position``.
@@ -1347,8 +1411,9 @@ class Renderer:
         Near-plane clipping uses the renderer's configurable near
         distance and preserves the original triangle's shading.
 
-        Back-face culling will be integrated when its corresponding
-        feature lands.
+        With ``cull="back"`` a closed mesh rasterizes at most about half of its
+        triangles. The test is made after projection and near-plane clipping, so
+        clipped pieces keep the winding of their original triangle.
         """
 
         # Validate supported rendering modes.
@@ -1357,11 +1422,7 @@ class Renderer:
                 "Only flat shading is currently supported"
             )
 
-        # (#37): Integrate back-face culling.
-        if cull != "none":
-            raise NotImplementedError(
-                "Back-face culling is not yet supported"
-            )
+        _check_cull(cull)
 
         if transform is not None and position is not None:
             raise ValueError("Pass either transform or position, not both")
@@ -1559,6 +1620,23 @@ class Renderer:
                     projected_triangles.append(
                         tuple(projected_triangle)
                     )
+
+            # --------------------------------------------------
+            # Back-face culling
+            # --------------------------------------------------
+            #
+            # Done before color resolution and shading so culled faces skip
+            # that work too. Clipped pieces keep the winding of their face.
+
+            if cull == "back":
+                projected_triangles = [
+                    triangle
+                    for triangle in projected_triangles
+                    if all(p is not None and _is_finite_point(p) for p in triangle)
+                    and not _is_back_facing(*triangle)
+                ]
+                if not projected_triangles:
+                    continue
 
             # --------------------------------------------------
             # 8. Resolve base face color

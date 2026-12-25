@@ -103,9 +103,30 @@ Current Limitations
 
 - Only flat shading (``shading="flat"``) is currently supported.
 - Mesh placement currently supports translation through ``position``.
-- Back-face culling is not yet supported; use ``cull="none"``.
 
-Unsupported shading and culling modes raise ``NotImplementedError``.
+Unsupported shading modes raise ``NotImplementedError``. An invalid ``cull`` value
+raises ``ValueError``.
+
+Back-face Culling
+~~~~~~~~~~~~~~~~~
+
+``draw_triangle``, ``draw_plane`` and ``draw_mesh`` accept ``cull="none"`` (the
+default, every triangle is drawn) or ``cull="back"`` (triangles that face away from
+the camera are skipped, which roughly halves the work for closed objects).
+
+Winding convention: screen ``y`` points down, so a **front-facing** triangle is one
+whose corners ``v1 -> v2 -> v3`` appear **counter-clockwise on screen**. In numbers,
+the projected ``point_position_wrt_line(v1, v2, v3.x, v3.y)`` is **positive** for a
+front face and negative for a back face. This matches the ``Mesh`` winding, where the
+outward normal is ``(v2 - v1) x (v3 - v1)``.
+
+Things to know:
+
+- The test is made after projection and near-plane clipping, so the pieces of a clipped
+  triangle keep the facing of the original.
+- ``two_sided`` in ``draw_plane`` only affects lighting; culling is separate.
+- Seen from inside a closed object every face is a back face, so with ``cull="back"``
+  nothing is drawn. Use ``cull="none"`` for interiors such as rooms and corridors.
 
 
 .. automodule:: LiquidRed.grid

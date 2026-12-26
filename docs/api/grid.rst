@@ -52,6 +52,16 @@ Meshes loaded from OBJ files can be rendered using the same interface:
 The ``position`` parameter applies a world-space translation without
 modifying the original mesh geometry.
 
+``Mesh.from_obj`` also loads colours. Each face takes the ``Kd`` colour of
+its material from the ``.mtl`` file named by ``mtllib`` (looked up next to
+the ``.obj``), or, if the file has no materials, the average of its vertex
+colours (``v x y z r g b``). When loading from an open file, pass the
+material file with ``mtl=``:
+
+.. code-block:: python
+
+   mesh = Mesh.from_obj(obj_file, mtl=mtl_file)
+
 Mesh Shading and Colors
 ~~~~~~~~~~~~~~~~~~~~~~~
 

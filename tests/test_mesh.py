@@ -412,3 +412,128 @@ def test_from_obj_skips_unknown_lines_and_extra_vertex_components():
     mesh = Mesh.from_obj(io.StringIO(obj), flip_y=False)
     np.testing.assert_allclose(mesh.vertices, [[1, 2, 3], [4, 5, 6], [7, 8, 9]])
     np.testing.assert_array_equal(mesh.faces, [[0, 1, 2]])
+
+
+TWO_MATERIAL_CUBE = """
+mtllib cube.mtl
+v -1 -1 -1
+v 1 -1 -1
+v 1 1 -1
+v -1 1 -1
+v -1 -1 1
+v 1 -1 1
+v 1 1 1
+v -1 1 1
+usemtl Red
+f 1 4 3 2
+f 5 6 7 8
+f 1 2 6 5
+usemtl Blue
+f 4 8 7 3
+f 1 5 8 4
+f 2 3 7 6
+"""
+
+CUBE_MTL = """
+# two materials
+newmtl Red
+Kd 0.8 0.1 0.1
+newmtl Blue
+Ka 0 0 0
+Kd 0.1 0.2 1.0
+"""
+
+
+def test_from_obj_cube_with_two_materials_colours_each_face(tmp_path):
+    (tmp_path / "cube.obj").write_text(TWO_MATERIAL_CUBE, encoding="utf-8")
+    (tmp_path / "cube.mtl").write_text(CUBE_MTL, encoding="utf-8")
+
+    mesh = Mesh.from_obj(tmp_path / "cube.obj")
+
+    assert mesh.colors.shape == (12, 3)
+    assert mesh.colors.dtype == np.uint8
+    red, blue = (204, 26, 26), (26, 51, 255)
+    np.testing.assert_array_equal(mesh.colors[:6], [red] * 6)
+    np.testing.assert_array_equal(mesh.colors[6:], [blue] * 6)
+
+
+def test_from_obj_split_quad_halves_share_material_colour(tmp_path):
+    (tmp_path / "quad.obj").write_text(
+        "mtllib cube.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nusemtl Red\nf 1 2 3\nusemtl Blue\nf 1 2 3 4\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "cube.mtl").write_text(CUBE_MTL, encoding="utf-8")
+
+    mesh = Mesh.from_obj(tmp_path / "quad.obj")
+
+    assert mesh.faces.shape == (3, 3)
+    np.testing.assert_array_equal(mesh.colors, [(204, 26, 26), (26, 51, 255), (26, 51, 255)])
+
+
+def test_from_obj_face_before_usemtl_or_unknown_material_is_grey(tmp_path):
+    (tmp_path / "m.obj").write_text(
+        "mtllib cube.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n"
+        "f 1 2 3\nusemtl Red\nf 1 2 3\nusemtl Missing\nf 1 2 3\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "cube.mtl").write_text(CUBE_MTL, encoding="utf-8")
+
+    mesh = Mesh.from_obj(tmp_path / "m.obj")
+
+    np.testing.assert_array_equal(mesh.colors, [(200, 200, 200), (204, 26, 26), (200, 200, 200)])
+
+
+def test_from_obj_single_material_stores_one_colour(tmp_path):
+    (tmp_path / "m.obj").write_text(
+        "mtllib cube.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nusemtl Blue\nf 1 2 3 4\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "cube.mtl").write_text(CUBE_MTL, encoding="utf-8")
+
+    mesh = Mesh.from_obj(tmp_path / "m.obj")
+
+    assert mesh.colors.shape == (3,)
+    np.testing.assert_array_equal(mesh.colors, (26, 51, 255))
+
+
+def test_from_obj_missing_mtl_warns_and_still_loads(tmp_path):
+    (tmp_path / "cube.obj").write_text(TWO_MATERIAL_CUBE, encoding="utf-8")
+
+    with pytest.warns(UserWarning, match="cube.mtl"):
+        mesh = Mesh.from_obj(tmp_path / "cube.obj")
+
+    assert mesh.faces.shape == (12, 3)
+    assert mesh.colors is None
+
+
+def test_from_obj_stream_reads_colours_from_mtl_argument():
+    mesh = Mesh.from_obj(io.StringIO(TWO_MATERIAL_CUBE), mtl=io.StringIO(CUBE_MTL))
+    np.testing.assert_array_equal(mesh.colors[0], (204, 26, 26))
+
+    no_mtl = Mesh.from_obj(io.StringIO(TWO_MATERIAL_CUBE))
+    assert no_mtl.colors is None
+
+
+def test_from_obj_vertex_colours_are_averaged_per_face():
+    obj = """
+    v 0 0 0 1 0 0
+    v 1 0 0 0 1 0
+    v 0 1 0 0 0 1
+    v 1 1 0 1 1 1
+    f 1 2 3
+    f 2 4 3
+    """
+    mesh = Mesh.from_obj(io.StringIO(obj), flip_y=False)
+
+    np.testing.assert_array_equal(mesh.colors, [(85, 85, 85), (85, 170, 170)])
+
+
+def test_from_obj_materials_win_over_vertex_colours():
+    obj = "v 0 0 0 1 0 0\nv 1 0 0 1 0 0\nv 0 1 0 1 0 0\nusemtl Blue\nf 1 2 3\n"
+    mesh = Mesh.from_obj(io.StringIO(obj), mtl=io.StringIO(CUBE_MTL))
+    np.testing.assert_array_equal(mesh.colors, (26, 51, 255))
+
+
+def test_from_obj_without_colour_data_has_no_colors():
+    obj = "v 0 0 0\nv 1 0 0 0.2 0.4 0.6\nv 0 1 0\nf 1 2 3\n"
+    assert Mesh.from_obj(io.StringIO(obj)).colors is None

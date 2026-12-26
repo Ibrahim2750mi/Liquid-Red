@@ -1,6 +1,7 @@
 """Validated indexed triangle meshes and origin-centred primitive shapes."""
 
 import os
+import warnings
 from dataclasses import dataclass, field
 from numbers import Integral, Real
 
@@ -56,6 +57,71 @@ def _unit_vectors(vectors):
     scaled = _scaled_vectors(vectors)
     lengths = np.linalg.norm(scaled, axis=1, keepdims=True)
     return np.divide(scaled, lengths, out=np.zeros_like(scaled), where=lengths != 0)
+
+
+_DEFAULT_OBJ_COLOR = (200, 200, 200)
+
+
+def _vertex_color(line):
+    """Return the ``(r, g, b)`` of a ``v x y z r g b`` line, or None if it has no colour."""
+    if len(line) != 7:
+        return None
+    try:
+        return tuple(float(c) for c in line[4:7])
+    except ValueError:
+        return None
+
+
+def _to_rgb8(rgb):
+    return tuple(int(min(255, max(0, round(c * 255)))) for c in rgb)
+
+
+def _read_mtl(path_or_file):
+    """Read ``newmtl`` names and their ``Kd`` colours from an MTL file as ``{name: (r, g, b)}``."""
+    try:
+        if isinstance(path_or_file, (str, os.PathLike)):
+            with open(path_or_file, encoding="utf-8") as f:
+                lines = f.readlines()
+        else:
+            lines = path_or_file.readlines()
+    except OSError as err:
+        warnings.warn(f"Could not read material file {path_or_file!r}: {err}", stacklevel=3)
+        return {}
+
+    materials = {}
+    name = None
+    for raw in lines:
+        line = raw.split("#", 1)[0].split()
+        if not line:
+            continue
+        if line[0] == "newmtl":
+            name = " ".join(line[1:])
+        elif line[0] == "Kd" and name is not None:
+            try:
+                values = [float(c) for c in line[1:4]]
+            except ValueError:
+                continue
+            if len(values) == 1:
+                values *= 3  # "Kd r" means r = g = b
+            if len(values) == 3:
+                materials[name] = _to_rgb8(values)
+    return materials
+
+
+def _face_colors(faces, face_materials, materials, vertex_colors):
+    """Pick one colour per face: materials first, then averaged vertex colours, else None."""
+    if len(faces) == 0:
+        return None
+    if materials and any(m in materials for m in face_materials):
+        colors = np.array([materials.get(m, _DEFAULT_OBJ_COLOR) for m in face_materials], dtype=np.uint8)
+    elif vertex_colors and all(c is not None for c in vertex_colors):
+        corner = np.array(vertex_colors, dtype=np.float64)[faces]
+        colors = np.clip(np.round(corner.mean(axis=1) * 255), 0, 255).astype(np.uint8)
+    else:
+        return None
+    if np.all(colors == colors[0]):
+        return colors[0].copy()
+    return colors
 
 
 def _resolve_index(token, count, line_no, kind):
@@ -423,7 +489,7 @@ class Mesh:
         return cls(vertices, faces)
     
     @classmethod
-    def from_obj(cls, path_or_file, scale=1.0, flip_y=True):
+    def from_obj(cls, path_or_file, scale=1.0, flip_y=True, mtl=None):
         """
         Load a Wavefront OBJ model into a ``Mesh``.
 
@@ -436,12 +502,27 @@ class Mesh:
         flip_y : bool, optional
             If True (default), negate the y axis (OBJ y-up to LiquidRed
             y-down) and reverse face winding to preserve outward normals.
+        mtl : str, os.PathLike, or file-like, optional
+            Material file to read colours from instead of the ones named by
+            ``mtllib``. Needed for colours when ``path_or_file`` is an open
+            stream, since ``mtllib`` paths are relative to the OBJ's folder.
 
         Returns
         -------
         Mesh
             Loaded mesh with indexed vertices, triangulated faces, and
             averaged per-vertex normals if ``vn`` indices are referenced.
+
+        Notes
+        -----
+        Colours come from the material colour (``Kd``) of the ``usemtl``
+        active for each face, or, if the file has no materials, from vertex
+        colours (``v x y z r g b``) averaged over each face's corners. Faces
+        before any ``usemtl``, or using a material the ``.mtl`` doesn't define,
+        are grey ``(200, 200, 200)``. If every face has the same colour,
+        ``colors`` is a single ``(3,)`` colour. A model with no colour data
+        has ``colors=None``. A missing ``.mtl`` file gives a warning and the
+        model still loads.
 
         Raises
         ------
@@ -451,14 +532,20 @@ class Mesh:
         """
         scale = _positive_dimension(scale, "scale")
         vertices = []
+        vertex_colors = []
         normals = []
         faces = []
+        face_materials = []
         normal_sums = {}
+        mtl_files = []
+        material = None
 
         if isinstance(path_or_file, (str, os.PathLike)):
+            folder = os.path.dirname(os.fspath(path_or_file))
             with open(path_or_file, encoding="utf-8") as f:
                 lines = f.readlines()
         else:
+            folder = None
             lines = path_or_file.readlines()
 
         for line_no, raw in enumerate(lines, start=1):
@@ -476,6 +563,11 @@ class Mesh:
                 if flip_y:
                     y = -y
                 vertices.append((scale * x, scale * y, scale * z))
+                vertex_colors.append(_vertex_color(line))
+            elif decide == "mtllib":
+                mtl_files.extend(line[1:])
+            elif decide == "usemtl":
+                material = " ".join(line[1:]) or None
             elif decide == "vn":
                 if len(line) != 4:
                     raise ValueError(f"Line {line_no}: normal must contain 3 numbers")
@@ -510,6 +602,7 @@ class Mesh:
                         faces.append([face_v[0], face_v[k + 1], face_v[k]])
                     else:
                         faces.append([face_v[0], face_v[k], face_v[k + 1]])
+                    face_materials.append(material)
 
         verts_arr = np.array(vertices, dtype=np.float64) if vertices else np.empty((0, 3), dtype=np.float64)
         faces_arr = np.array(faces, dtype=np.intp) if faces else np.empty((0, 3), dtype=np.intp)
@@ -522,5 +615,15 @@ class Mesh:
         else:
             normals_arr = None
 
-        return cls(verts_arr, faces_arr, normals=normals_arr)
+        if mtl is not None:
+            materials = _read_mtl(mtl)
+        elif mtl_files and folder is not None:
+            materials = {}
+            for name in mtl_files:
+                materials.update(_read_mtl(os.path.join(folder, name)))
+        else:
+            materials = {}
+
+        colors = _face_colors(faces_arr, face_materials, materials, vertex_colors)
+        return cls(verts_arr, faces_arr, normals=normals_arr, colors=colors)
         

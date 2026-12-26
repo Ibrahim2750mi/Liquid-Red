@@ -92,7 +92,7 @@ while True:
 - Z-buffer, barycentric triangle rasterization, and Lambert shading
 - Camera yaw, pitch, and jump controls, plus a follow camera
 - Mouse input, with just-pressed and just-released keys and buttons
-- Plane helpers, cube geometry, meshes, and OBJ loading with material colours
+- Plane helpers, cube geometry, meshes, and OBJ loading with material and texture colours (works with Kenney kits)
 - Transforms, billboards, blob shadows, fog, and particles
 - 2D collision (circles and boxes) and raycasting for mouse picking
 

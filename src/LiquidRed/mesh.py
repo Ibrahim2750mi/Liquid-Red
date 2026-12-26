@@ -76,10 +76,32 @@ def _to_rgb8(rgb):
     return tuple(int(min(255, max(0, round(c * 255)))) for c in rgb)
 
 
-def _read_mtl(path_or_file):
-    """Read ``newmtl`` names and their ``Kd`` colours from an MTL file as ``{name: (r, g, b)}``."""
+_TEXTURE_CACHE = {}
+
+
+def _load_texture(path):
+    """Load a ``map_Kd`` texture as an RGB array, reusing it while the file is unchanged."""
+    from .image import load_png
+
+    stat = os.stat(path)
+    key = (os.path.realpath(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _TEXTURE_CACHE:
+        _TEXTURE_CACHE.clear()  # keep only the latest few textures' worth of memory
+        _TEXTURE_CACHE[key] = load_png(path)
+    return _TEXTURE_CACHE[key]
+
+
+def _read_mtl(path_or_file, folder=None):
+    """
+    Read the materials in an MTL file.
+
+    Returns ``{name: (kd, texture)}`` where ``kd`` is the ``Kd`` colour as three floats
+    from 0 to 1 (or None) and ``texture`` is the ``map_Kd`` image as an RGB array (or None).
+    Texture paths are relative to the MTL file's folder, or to ``folder`` for an open file.
+    """
     try:
         if isinstance(path_or_file, (str, os.PathLike)):
+            folder = os.path.dirname(os.fspath(path_or_file))
             with open(path_or_file, encoding="utf-8") as f:
                 lines = f.readlines()
         else:
@@ -88,7 +110,9 @@ def _read_mtl(path_or_file):
         warnings.warn(f"Could not read material file {path_or_file!r}: {err}", stacklevel=3)
         return {}
 
-    materials = {}
+    kd = {}
+    maps = {}
+    order = []
     name = None
     for raw in lines:
         line = raw.split("#", 1)[0].split()
@@ -96,6 +120,7 @@ def _read_mtl(path_or_file):
             continue
         if line[0] == "newmtl":
             name = " ".join(line[1:])
+            order.append(name)
         elif line[0] == "Kd" and name is not None:
             try:
                 values = [float(c) for c in line[1:4]]
@@ -104,16 +129,64 @@ def _read_mtl(path_or_file):
             if len(values) == 1:
                 values *= 3  # "Kd r" means r = g = b
             if len(values) == 3:
-                materials[name] = _to_rgb8(values)
+                kd[name] = tuple(values)
+        elif line[0] == "map_Kd" and name is not None and len(line) > 1:
+            maps[name] = line[-1].replace("\\", "/")  # options like -s come before the file name
+
+    materials = {}
+    for name in order:
+        texture = None
+        if name in maps:
+            path = maps[name]
+            if not os.path.isabs(path) and folder is not None:
+                path = os.path.join(folder, path)
+            if os.path.isabs(path) or folder is not None:
+                try:
+                    texture = _load_texture(path)
+                except (OSError, ValueError) as err:
+                    warnings.warn(f"Could not read texture {maps[name]!r} for material {name!r}: {err}", stacklevel=3)
+        if name in kd or texture is not None:
+            materials[name] = (kd.get(name), texture)
     return materials
 
 
-def _face_colors(faces, face_materials, materials, vertex_colors):
+def _texel(texture, u, v):
+    """Return the texture colour at ``(u, v)``: u goes right, v goes up, repeating outside 0 to 1."""
+    height, width = texture.shape[:2]
+    if not 0.0 <= u <= 1.0:
+        u -= np.floor(u)
+    if not 0.0 <= v <= 1.0:
+        v -= np.floor(v)
+    x = min(int(u * width), width - 1)
+    y = min(int((1.0 - v) * height), height - 1)
+    return texture[y, x]
+
+
+def _material_color(material, uv):
+    """Colour of one face: the texture at the face's texture coordinate times Kd, or just Kd."""
+    kd, texture = material
+    if texture is not None and uv is not None:
+        texel = _texel(texture, uv[0], uv[1]).astype(float) / 255.0
+        return _to_rgb8(texel * (1.0, 1.0, 1.0) if kd is None else texel * kd)
+    if kd is not None:
+        return _to_rgb8(kd)
+    return _DEFAULT_OBJ_COLOR
+
+
+def _face_colors(faces, face_materials, materials, vertex_colors, face_uvs=None):
     """Pick one colour per face: materials first, then averaged vertex colours, else None."""
     if len(faces) == 0:
         return None
     if materials and any(m in materials for m in face_materials):
-        colors = np.array([materials.get(m, _DEFAULT_OBJ_COLOR) for m in face_materials], dtype=np.uint8)
+        if face_uvs is None:
+            face_uvs = [None] * len(faces)
+        colors = np.array(
+            [
+                _material_color(materials[m], uv) if m in materials else _DEFAULT_OBJ_COLOR
+                for m, uv in zip(face_materials, face_uvs, strict=True)
+            ],
+            dtype=np.uint8,
+        )
     elif vertex_colors and all(c is not None for c in vertex_colors):
         corner = np.array(vertex_colors, dtype=np.float64)[faces]
         colors = np.clip(np.round(corner.mean(axis=1) * 255), 0, 255).astype(np.uint8)
@@ -516,7 +589,11 @@ class Mesh:
         Notes
         -----
         Colours come from the material colour (``Kd``) of the ``usemtl``
-        active for each face, or, if the file has no materials, from vertex
+        active for each face. If the material has a PNG texture (``map_Kd``),
+        the face takes the texture's colour at the centre of its texture
+        coordinates (``vt``), times ``Kd``; this is how kits such as Kenney's
+        store their colours, in one small palette image. If the file has no
+        materials, colours come from vertex
         colours (``v x y z r g b``) averaged over each face's corners. Faces
         before any ``usemtl``, or using a material the ``.mtl`` doesn't define,
         are grey ``(200, 200, 200)``. If every face has the same colour,
@@ -533,9 +610,11 @@ class Mesh:
         scale = _positive_dimension(scale, "scale")
         vertices = []
         vertex_colors = []
+        texcoords = []
         normals = []
         faces = []
         face_materials = []
+        face_uvs = []
         normal_sums = {}
         mtl_files = []
         material = None
@@ -564,6 +643,12 @@ class Mesh:
                     y = -y
                 vertices.append((scale * x, scale * y, scale * z))
                 vertex_colors.append(_vertex_color(line))
+            elif decide == "vt":
+                # Texture coordinates only pick colours, so a bad one is skipped rather than an error.
+                try:
+                    texcoords.append((float(line[1]), float(line[2]) if len(line) > 2 else 0.0))
+                except (IndexError, ValueError):
+                    texcoords.append(None)
             elif decide == "mtllib":
                 mtl_files.extend(line[1:])
             elif decide == "usemtl":
@@ -582,6 +667,7 @@ class Mesh:
                 if len(line) < 4:
                     raise ValueError(f"Line {line_no}: face must contain at least 3 vertices")
                 face_v = []
+                face_t = []
                 for token in line[1:]:
                     parts = token.split("/")
                     if (
@@ -594,6 +680,8 @@ class Mesh:
 
                     v_idx = _resolve_index(parts[0], len(vertices), line_no, "vertex")
                     face_v.append(v_idx)
+                    if len(parts) >= 2 and parts[1]:
+                        face_t.append(texcoords[_resolve_index(parts[1], len(texcoords), line_no, "texture")])
 
                     if len(parts) == 3 and parts[2]:
                         vn_idx = _resolve_index(parts[2], len(normals), line_no, "normal")
@@ -601,12 +689,18 @@ class Mesh:
                             normal_sums[v_idx] = np.zeros(3, dtype=np.float64)
                         normal_sums[v_idx] += normals[vn_idx]
 
+                has_uv = len(face_t) == len(face_v) and all(t is not None for t in face_t)
                 for k in range(1, len(face_v) - 1):
                     if flip_y:
                         faces.append([face_v[0], face_v[k + 1], face_v[k]])
                     else:
                         faces.append([face_v[0], face_v[k], face_v[k + 1]])
                     face_materials.append(material)
+                    if has_uv:
+                        corners = (face_t[0], face_t[k], face_t[k + 1])
+                        face_uvs.append((sum(t[0] for t in corners) / 3.0, sum(t[1] for t in corners) / 3.0))
+                    else:
+                        face_uvs.append(None)
 
         verts_arr = np.array(vertices, dtype=np.float64) if vertices else np.empty((0, 3), dtype=np.float64)
         faces_arr = np.array(faces, dtype=np.intp) if faces else np.empty((0, 3), dtype=np.intp)
@@ -620,7 +714,7 @@ class Mesh:
             normals_arr = None
 
         if mtl is not None:
-            materials = _read_mtl(mtl)
+            materials = _read_mtl(mtl, folder)
         elif mtl_files and folder is not None:
             materials = {}
             for name in mtl_files:
@@ -628,6 +722,6 @@ class Mesh:
         else:
             materials = {}
 
-        colors = _face_colors(faces_arr, face_materials, materials, vertex_colors)
+        colors = _face_colors(faces_arr, face_materials, materials, vertex_colors, face_uvs)
         return cls(verts_arr, faces_arr, normals=normals_arr, colors=colors)
         

@@ -55,7 +55,10 @@ modifying the original mesh geometry.
 ``Mesh.from_obj`` also loads colours. Each face takes the ``Kd`` colour of
 its material from the ``.mtl`` file named by ``mtllib`` (looked up next to
 the ``.obj``), or, if the file has no materials, the average of its vertex
-colours (``v x y z r g b``). When loading from an open file, pass the
+colours (``v x y z r g b``). If a material has a PNG texture (``map_Kd``),
+each face takes the texture's colour at its texture coordinates, so asset
+packs that keep their colours in one palette image, such as Kenney's 3D
+kits, load in colour too. When loading from an open file, pass the
 material file with ``mtl=``:
 
 .. code-block:: python

@@ -537,3 +537,74 @@ def test_from_obj_materials_win_over_vertex_colours():
 def test_from_obj_without_colour_data_has_no_colors():
     obj = "v 0 0 0\nv 1 0 0 0.2 0.4 0.6\nv 0 1 0\nf 1 2 3\n"
     assert Mesh.from_obj(io.StringIO(obj)).colors is None
+
+
+def _palette_texture():
+    """A 4x4 texture: top half red/green, bottom half blue/white, like a small Kenney colormap."""
+    texture = np.zeros((4, 4, 3), dtype=np.uint8)
+    texture[:2, :2] = (255, 0, 0)
+    texture[:2, 2:] = (0, 255, 0)
+    texture[2:, :2] = (0, 0, 255)
+    texture[2:, 2:] = (255, 255, 255)
+    return texture
+
+
+def _write_textured_model(folder, kd="1 1 1", texture_path="Textures/colormap.png"):
+    from LiquidRed.image import save_png
+
+    (folder / "Textures").mkdir(exist_ok=True)
+    save_png(folder / "Textures" / "colormap.png", _palette_texture())
+    (folder / "model.mtl").write_text(f"newmtl colormap\nKd {kd}\nmap_Kd {texture_path}\n", encoding="utf-8")
+    (folder / "model.obj").write_text(
+        "mtllib model.mtl\n"
+        "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+        # v grows upward in the image, so v = 0.9 is the top half and v = 0.1 the bottom half.
+        "vt 0.1 0.9\nvt 0.2 0.9\nvt 0.2 0.8\n"
+        "vt 0.9 0.9\nvt 0.8 0.9\nvt 0.8 0.8\n"
+        "vt 0.1 0.1\nvt 0.2 0.1\nvt 0.2 0.2\nvt 0.1 0.2\n"
+        "usemtl colormap\n"
+        "f 1/1 2/2 3/3\n"
+        "f 1/4 2/5 3/6\n"
+        "f 1/7 2/8 3/9 4/10\n"
+        "f 1 2 3\n",
+        encoding="utf-8",
+    )
+    return folder / "model.obj"
+
+
+def test_from_obj_takes_face_colours_from_the_texture(tmp_path):
+    mesh = Mesh.from_obj(_write_textured_model(tmp_path), flip_y=False)
+
+    # red, green, a blue quad split in two, and a face without texture coordinates (Kd white).
+    np.testing.assert_array_equal(
+        mesh.colors, [(255, 0, 0), (0, 255, 0), (0, 0, 255), (0, 0, 255), (255, 255, 255)]
+    )
+
+
+def test_from_obj_texture_colour_is_multiplied_by_kd(tmp_path):
+    mesh = Mesh.from_obj(_write_textured_model(tmp_path, kd="0.5 1 1"), flip_y=False)
+    np.testing.assert_array_equal(mesh.colors[0], (128, 0, 0))
+    np.testing.assert_array_equal(mesh.colors[1], (0, 255, 0))
+
+
+def test_from_obj_missing_texture_warns_and_uses_kd(tmp_path):
+    path = _write_textured_model(tmp_path, kd="0.2 0.4 0.6", texture_path="Textures/missing.png")
+    with pytest.warns(UserWarning, match="missing.png"):
+        mesh = Mesh.from_obj(path, flip_y=False)
+    np.testing.assert_array_equal(mesh.colors, (51, 102, 153))
+
+
+def test_from_obj_texture_repeats_outside_zero_to_one(tmp_path):
+    path = _write_textured_model(tmp_path)
+    text = path.read_text().replace("vt 0.9 0.9\nvt 0.8 0.9\nvt 0.8 0.8\n", "vt 1.9 -0.1\nvt 1.8 -0.1\nvt 1.8 -0.2\n")
+    path.write_text(text)
+    mesh = Mesh.from_obj(path, flip_y=False)
+    np.testing.assert_array_equal(mesh.colors[1], (0, 255, 0))
+
+
+def test_from_obj_bad_texture_coordinate_is_skipped(tmp_path):
+    path = _write_textured_model(tmp_path)
+    path.write_text(path.read_text().replace("vt 0.1 0.9\n", "vt nope 0.9\n"))
+    mesh = Mesh.from_obj(path, flip_y=False)
+    np.testing.assert_array_equal(mesh.colors[0], (255, 255, 255))
+    np.testing.assert_array_equal(mesh.colors[1], (0, 255, 0))

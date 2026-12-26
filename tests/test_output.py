@@ -11,7 +11,7 @@ import pytest
 
 from LiquidRed import Camera, Renderer
 from LiquidRed.geometry import Point3d
-from LiquidRed.image import png_bytes, save_png
+from LiquidRed.image import load_png, png_bytes, save_png
 
 
 def make_renderer(width=8, height=6):
@@ -145,3 +145,77 @@ def test_default_terminal_keeps_character_grid(capsys):
     renderer.grid[0] = ["X", "Y"]
     renderer.show_grid()
     assert "| X Y |" in capsys.readouterr().out
+
+
+def _png_with_filters(rgba, filters):
+    """Encode an RGBA image as PNG, using the given row filter type for each row."""
+    height, width, _ = rgba.shape
+    bpp = 4
+    raw = rgba.reshape(height, width * 4).astype(int)
+    out = b""
+    for y in range(height):
+        kind = filters[y % len(filters)]
+        row, prev = raw[y], raw[y - 1] if y else np.zeros_like(raw[0])
+        left = np.concatenate([np.zeros(bpp, int), row[:-bpp]])
+        up_left = np.concatenate([np.zeros(bpp, int), prev[:-bpp]])
+        if kind == 0:
+            pred = np.zeros_like(row)
+        elif kind == 1:
+            pred = left
+        elif kind == 2:
+            pred = prev
+        elif kind == 3:
+            pred = (left + prev) // 2
+        else:
+            pa, pb, pc = np.abs(prev - up_left), np.abs(left - up_left), np.abs(left + prev - 2 * up_left)
+            pred = np.where((pa <= pb) & (pa <= pc), left, np.where(pb <= pc, prev, up_left))
+        out += bytes([kind]) + ((row - pred) % 256).astype(np.uint8).tobytes()
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(out)) + chunk(b"IEND", b"")
+
+
+def test_load_png_round_trips_save_png(tmp_path):
+    rgb = np.random.default_rng(3).integers(0, 256, (6, 9, 3), dtype=np.uint8)
+    save_png(tmp_path / "a.png", rgb)
+    np.testing.assert_array_equal(load_png(tmp_path / "a.png"), rgb)
+
+
+@pytest.mark.parametrize("filters", [[0], [1], [2], [3], [4], [0, 1, 2, 3, 4]])
+def test_load_png_undoes_every_row_filter_and_drops_alpha(tmp_path, filters):
+    rgba = np.random.default_rng(len(filters) * 7 + filters[0]).integers(0, 256, (7, 5, 4), dtype=np.uint8)
+    (tmp_path / "f.png").write_bytes(_png_with_filters(rgba, filters))
+    np.testing.assert_array_equal(load_png(tmp_path / "f.png"), rgba[:, :, :3])
+
+
+def test_load_png_reads_a_4_bit_palette_image(tmp_path):
+    palette = np.array([(0, 0, 0), (255, 0, 0), (0, 255, 0), (0, 0, 255)], dtype=np.uint8)
+    indices = np.array([[0, 1, 2], [3, 2, 1]], dtype=np.uint8)
+    rows = b"".join(b"\x00" + bytes([(r[0] << 4) | r[1], r[2] << 4]) for r in indices)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    data = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 2, 4, 3, 0, 0, 0))
+        + chunk(b"PLTE", palette.tobytes())
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+    (tmp_path / "p.png").write_bytes(data)
+    np.testing.assert_array_equal(load_png(tmp_path / "p.png"), palette[indices])
+
+
+def test_load_png_rejects_non_png_and_interlaced(tmp_path):
+    (tmp_path / "x.png").write_bytes(b"not a png")
+    with pytest.raises(ValueError):
+        load_png(tmp_path / "x.png")
+    data = bytearray(png_bytes(np.zeros((2, 2, 3), dtype=np.uint8)))
+    data[28] = 1  # interlace byte of IHDR
+    (tmp_path / "i.png").write_bytes(bytes(data))
+    with pytest.raises(ValueError, match="interlaced"):
+        load_png(tmp_path / "i.png")

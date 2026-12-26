@@ -77,7 +77,7 @@ If you are working from a clone of the repository, use an editable install of th
 SDL_VIDEODRIVER=dummy python your_script.py
 ```
 
-`Window.to_rgb()` returns the current frame as a NumPy array of shape `(height, width, 3)`, which you can save with Pillow or compare in a test.
+`Window.to_rgb()` returns the current frame as a NumPy array of shape `(height, width, 3)`, which you can save with `LiquidRed.image.save_png` or compare in a test.
 
 **Picking an issue:** see [Start here](#start-here) for what `P0`, `P1` and `P2` mean and how to claim an issue. Each issue lists `Depends on: Issue #N` at the top; do those first, because later issues build on them.
 
@@ -191,6 +191,8 @@ Everything below depends on these conventions. Please read them before changing 
 | **Screen origin** | top-left cell is `(0, 0)`; x grows right, y grows **down** | array indexing: `grid[row, column]` |
 
 The camera starts at `z = -1` by default (`Camera(x=0, y=0, z=-1)`), so a point at `z = 0` is one unit in front of it.
+
+**Mesh winding:** indexed triangles use `(v2 - v1) x (v3 - v1)` for their front normal. Closed `Mesh` primitives point outward. `Mesh.plane` lies in the x/z plane at y = 0 and faces -Y (up). Its centre-to-face dot product is zero, so test its front direction directly rather than applying the closed-shape outward-normal test. For an unclipped triangle in front of the eye, a front-facing triangle has a positive projected `point_position_wrt_line(v1, v2, v3.x, v3.y)` value. This accounts for screen y growing downward and is the winding convention for mesh back-face culling.
 
 ![LiquidRed axes seen from behind the camera: +x right, +y down, +z forward into the screen; +yaw turns right, +pitch looks down; screen origin (0, 0) at the top-left](docs/img/axes.png)
 
@@ -390,6 +392,8 @@ y = -(5 * t - gravity / 2 * t**2)
 Where does that come from? Start with an upward speed `v0 = 5`. Gravity slows it at a rate `g` (default 5), so the speed after `t` seconds is `v0 - g*t`. Adding up the movement over time (the area under that speed line) gives the height `v0*t - g*t^2/2`. The minus sign in front flips it because **up is negative y**.
 
 With the defaults the height at `t = 0.5, 1.0, 1.5, 2.0` seconds is `1.875, 2.5, 1.875, 0`. The peak is `v0/g = 1` second after take-off, at height `2.5`, and you land after `2*v0/g = 2` seconds. Note that jumping uses real time (`now`), so unlike walking it does not depend on frame rate.
+
+`FlyController` jumps the same way. It is only given `dt`, so it keeps its own clock (`controller.t`, the sum of every `dt`) and uses that in place of `now`. It also lands the camera back at the height it jumped from, rather than at `y = 0`.
 
 ### 6.6 Rotating objects
 
@@ -620,10 +624,12 @@ Because starting a global listener is a side effect, `__init__.py` loads `events
 
 `poll()` reads SDL's queue of events each frame:
 
-- **Key down:** if the SDL key code is in `_KEYMAP`, add its name to `window.pressed`.
-- **Key up:** remove it.
+- **Key down:** remember the physical key (its SDL key code) as held.
+- **Key up:** forget it.
 - **Window closed, or Esc pressed:** `poll()` returns `False` so your loop ends.
-- **Window lost focus:** clear all keys, which prevents a key from sticking after alt-tab.
+- **Window lost focus:** forget all keys, which prevents a key from sticking after alt-tab.
+
+After reading the queue, `window.pressed` is rebuilt from the held keys: a name is in it while *any* key bound to it is down, using the current `window.keymap`. So `J` and `Space` (both `"j"`) don't cancel each other, and a key unbound while held doesn't stay stuck. The key-down and key-up events seen during the frame also feed `just_pressed` and `just_released`, so a tap that goes down and up between two polls still counts.
 
 ### 10.3 The key table
 

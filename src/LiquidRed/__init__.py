@@ -1,9 +1,18 @@
 from importlib import import_module
 
-from .camera import Camera
-from . import geometry
-from .grid import Renderer
-from .objects import Cube, Edge, Object
+from . import geometry as geometry
+from .camera import Camera as Camera
+from .camera import FlyController as FlyController
+from .camera import FollowCamera as FollowCamera
+from .fog import Fog as Fog
+from .grid import Renderer as Renderer
+from .light import Light as Light
+from .mesh import Mesh as Mesh
+from .objects import Cube as Cube
+from .objects import Edge as Edge
+from .objects import Object as Object
+from .particles import ParticleEmitter as ParticleEmitter
+from .transform import Transform as Transform
 
 
 def __getattr__(name):

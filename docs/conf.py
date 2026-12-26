@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "src"))
 project = 'LiquidRed'
 copyright = '2026, Mohammad Ibrahim and Gaganpreet Singh'
 author = 'Mohammad Ibrahim and Gaganpreet Singh'
-release = '1.3.0'
+release = '2.0.0'
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
@@ -35,10 +35,10 @@ autodoc_mock_imports = ["pynput"]
 templates_path = ['_templates']
 exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
 
-language = 'english'
+language = 'en'
 
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
 html_theme = 'alabaster'
-html_static_path = ['_static']
+html_static_path = []

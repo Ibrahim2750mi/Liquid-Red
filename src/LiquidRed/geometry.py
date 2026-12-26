@@ -104,6 +104,7 @@ def get_lambert_char(intensity):
     - Higher intensity → brighter characters
     """
     shades = ".:-=+*#%@"
+    intensity = np.clip(intensity, 0, 1)
     i = int(intensity * (len(shades) - 1))
     return shades[i]
 

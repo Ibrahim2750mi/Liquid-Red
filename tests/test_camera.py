@@ -99,12 +99,99 @@ class TestFlyController(unittest.TestCase):
             dt = 1.0 / fps
 
             for _ in range(fps):
-                controller.update({","}, dt)
+                controller.update({"right"}, dt)
 
             angles.append(camera.yaw_angle)
 
         for angle in angles:
             self.assertAlmostEqual(angle, 1.8, places=6)
+
+    def test_comma_and_period_turn_slowly(self):
+        for fps in (30, 60, 144):
+            camera = Camera()
+            controller = FlyController(camera)
+
+            dt = 1.0 / fps
+
+            for _ in range(fps):
+                controller.update({","}, dt)
+
+            self.assertAlmostEqual(camera.yaw_angle, 0.12, places=6)
+
+            for _ in range(fps):
+                controller.update({"."}, dt)
+
+            self.assertAlmostEqual(camera.yaw_angle, 0.0, places=6)
+
+        camera = Camera()
+        controller = FlyController(camera, fine_turn_rate=0.5)
+        controller.update({","}, 1.0)
+        self.assertAlmostEqual(camera.yaw_angle, 0.5)
+
+    def test_jump_leaves_ground_and_lands_at_any_frame_rate(self):
+        for fps in (30, 60, 144):
+            camera = Camera()
+            controller = FlyController(camera)
+
+            dt = 1.0 / fps
+            heights = []
+
+            # Hold J for one simulated second, then let go until the jump is over.
+            for _ in range(fps):
+                controller.update({"j"}, dt)
+                heights.append(camera.y)
+
+            self.assertLess(min(heights), -0.5)
+
+            for _ in range(2 * fps):
+                controller.update(set(), dt)
+                heights.append(camera.y)
+
+            self.assertEqual(camera.y, 0)
+            self.assertTrue(all(h <= 0 for h in heights))
+
+    def test_jump_peak_does_not_depend_on_frame_rate(self):
+        peaks = []
+
+        for fps in (30, 60, 144):
+            camera = Camera()
+            controller = FlyController(camera)
+
+            dt = 1.0 / fps
+            controller.update({"j"}, dt)
+            lowest = camera.y
+
+            for _ in range(3 * fps):
+                controller.update(set(), dt)
+                lowest = min(lowest, camera.y)
+
+            peaks.append(lowest)
+
+        # Peak height is 5**2 / (2 * gravity) = 2.5 for the default gravity of 5.
+        for peak in peaks:
+            self.assertAlmostEqual(peak, -2.5, delta=0.02)
+
+    def test_jump_lands_back_at_starting_height(self):
+        camera = Camera(position=(0, -7, -3))
+        controller = FlyController(camera)
+
+        controller.update({"j"}, 0.05)
+        controller.update(set(), 0.5)
+        self.assertLess(camera.y, -7)
+
+        for _ in range(100):
+            controller.update(set(), 0.05)
+
+        self.assertEqual(camera.y, -7)
+
+    def test_jump_starts_on_the_first_frame(self):
+        camera = Camera()
+        controller = FlyController(camera)
+
+        controller.update({"j"}, 0.0)
+        controller.update({"j"}, 0.1)
+
+        self.assertLess(camera.y, 0)
 
     def test_pitch_limits(self):
         camera = Camera()

@@ -468,16 +468,58 @@ class Camera:
 class FlyController:
     """
     Controller that converts keyboard input into time-based camera movement.
+
+    Parameters
+    ----------
+    camera : Camera
+        Camera instance to control.
+    speed : float
+        Movement speed in world units per second. Default is 6.
+    turn_rate : float
+        Turn and look speed for the arrow keys, in radians per second. Default is 1.8.
+    fine_turn_rate : float
+        Slow turn speed for ``,`` and ``.``, in radians per second. Default is 0.12.
+
+    Notes
+    -----
+    Default controls:
+
+    - **W / S** → Move forward / backward
+    - **A / D** → Strafe left / right
+    - **, / .** → Turn left / right slowly
+    - **Arrow keys** → Look left / right / up / down
+    - **J** (or **Space**) → Jump
+
+    A jump uses the camera's ``gravity`` and lands back at the height it started from.
     """
 
-    def __init__(self, camera, speed=6.0, turn_rate=1.8):
+    def __init__(self, camera, speed=6.0, turn_rate=1.8, fine_turn_rate=0.12):
         self.camera = camera
         self.speed = speed
         self.turn_rate = turn_rate
+        self.fine_turn_rate = fine_turn_rate
+        self.t = 0.0
+        self._jump_start = None
+        self._jump_base = 0.0
 
     def update(self, keys, dt):
         """Update camera movement using elapsed time since the previous frame."""
         camera = self.camera
+        self.t += dt
+
+        # Jumping
+        if self._jump_start is not None:
+            t = self.t - self._jump_start
+            rise = 5 * t - camera.gravity / 2 * t ** 2
+            if rise <= 0:
+                camera.y = self._jump_base
+                self._jump_start = None
+            else:
+                camera.y = self._jump_base - rise
+
+        if "j" in keys and self._jump_start is None:
+            self._jump_start = self.t
+            self._jump_base = camera.y
 
         # Forward and backward movement
         if "w" in keys:
@@ -499,10 +541,10 @@ class FlyController:
 
         # Turning left and right
         if "," in keys:
-            camera.yaw_angle += self.turn_rate * dt
+            camera.yaw_angle += self.fine_turn_rate * dt
 
         if "." in keys:
-            camera.yaw_angle -= self.turn_rate * dt
+            camera.yaw_angle -= self.fine_turn_rate * dt
 
         if "left" in keys:
             camera.yaw_angle -= self.turn_rate * dt

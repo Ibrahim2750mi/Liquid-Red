@@ -393,6 +393,8 @@ Where does that come from? Start with an upward speed `v0 = 5`. Gravity slows it
 
 With the defaults the height at `t = 0.5, 1.0, 1.5, 2.0` seconds is `1.875, 2.5, 1.875, 0`. The peak is `v0/g = 1` second after take-off, at height `2.5`, and you land after `2*v0/g = 2` seconds. Note that jumping uses real time (`now`), so unlike walking it does not depend on frame rate.
 
+`FlyController` jumps the same way. It is only given `dt`, so it keeps its own clock (`controller.t`, the sum of every `dt`) and uses that in place of `now`. It also lands the camera back at the height it jumped from, rather than at `y = 0`.
+
 ### 6.6 Rotating objects
 
 Objects (`Cube`) are axis-aligned and have no rotation of their own yet. Placing a rotated object in the world needs the *opposite* sign convention from the camera, as explained in 6.2. This is the subject of **Issue [#15](https://github.com/Ibrahim2750mi/Liquid-Red/issues/15)**.

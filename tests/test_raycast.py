@@ -7,7 +7,7 @@ from LiquidRed.camera import Camera
 from LiquidRed.collision import AABB, OBB
 from LiquidRed.geometry import Point3d
 from LiquidRed.grid import Renderer
-from LiquidRed.raycast import Ray, Sphere, ray_aabb, ray_obb, ray_sphere, raycast
+from LiquidRed.raycast import Box, Ray, Sphere, ray_aabb, ray_box, ray_obb, ray_sphere, raycast
 
 
 def _point_to_ray_distance(point, ray: Ray) -> float:
@@ -28,7 +28,22 @@ class TestRayAndSphereValidation:
 
     def test_ray_at(self):
         ray = Ray((1, 2, 3), (0, 0, 2))
-        assert ray.at(2.5) == (1.0, 2.0, 8.0)
+        assert ray.at(2.5) == (1.0, 2.0, 5.5)
+
+    def test_direction_is_scaled_to_length_one(self):
+        ray = Ray((0, 0, 0), (3, 0, 4))
+        assert ray.direction == pytest.approx((0.6, 0.0, 0.8))
+
+    def test_distance_is_in_world_units_for_any_direction_length(self):
+        sphere = Sphere((0, 0, 10), 1.0)
+        for length in (0.01, 1.0, 5.0, 1000.0):
+            hit = raycast((0, 0, 0), (0, 0, length), [sphere])
+            assert hit.distance == pytest.approx(9.0)
+            assert hit.point == pytest.approx((0.0, 0.0, 9.0))
+
+    def test_box_negative_half_extent_raises(self):
+        with pytest.raises(ValueError):
+            Box((0, 0, 0), (1, -1, 1))
 
     def test_sphere_negative_radius_raises(self):
         with pytest.raises(ValueError):
@@ -184,3 +199,65 @@ class TestCameraScreenRay:
         hit = raycast(ray.origin, ray.direction, [left_box, right_box])
         assert hit is not None
         assert hit.shape is right_box
+
+
+class TestBox:
+    def test_aabb_is_a_column_but_box_has_a_height(self):
+        # A ray passing 5 units above the box.
+        ray = Ray((0, -5, 0), (0, 0, 1))
+        assert ray_aabb(ray, AABB(-1, 1, 4, 6)) is not None
+        assert ray_box(ray, Box((0, 0, 5), (1, 1, 1))) is None
+
+    def test_hit_front_face(self):
+        hit = ray_box(Ray((0, 0, 0), (0, 0, 1)), Box((0, 0, 5), (1, 1, 1)))
+        assert hit is not None
+        assert hit.distance == pytest.approx(4.0)
+        assert hit.t_exit == pytest.approx(6.0)
+        assert hit.point == pytest.approx((0.0, 0.0, 4.0))
+
+    def test_hit_from_above(self):
+        hit = ray_box(Ray((0, -10, 5), (0, 1, 0)), Box((0, 0, 5), (1, 2, 1)))
+        assert hit is not None
+        assert hit.distance == pytest.approx(8.0)
+
+    def test_start_inside_reports_negative_t_enter(self):
+        hit = ray_box(Ray((0, 0, 5), (1, 0, 0)), Box((0, 0, 5), (1, 1, 1)))
+        assert hit is not None
+        assert hit.distance == 0.0
+        assert hit.t_enter == pytest.approx(-1.0)
+        assert hit.t_exit == pytest.approx(1.0)
+
+    def test_rotated_box_follows_engine_yaw(self):
+        # A long box turned to heading h points along (sin h, cos h), like the camera's forward.
+        h = 0.6
+        box = Box((0, 0, 0), (0.5, 0.5, 4.0), angle=h)
+        forward = (math.sin(h), 0.0, math.cos(h))
+        right = (math.cos(h), 0.0, -math.sin(h))
+        start = tuple(-10 * c for c in forward)
+        hit = ray_box(Ray(start, forward), box)
+        assert hit is not None
+        assert hit.distance == pytest.approx(6.0)
+
+        side_start = tuple(3.0 * f + 2.0 * r for f, r in zip(forward, right, strict=True))
+        assert ray_box(Ray(side_start, forward), box) is None
+
+    def test_zero_angle_box_with_tall_height_matches_aabb(self):
+        rng = np.random.default_rng(5)
+        for _ in range(500):
+            cx, cz = rng.uniform(-5, 5, 2)
+            hx, hz = rng.uniform(0.1, 3, 2)
+            origin = tuple(rng.uniform(-10, 10, 3))
+            direction = tuple(rng.normal(size=3))
+            ray = Ray(origin, direction)
+            flat = ray_aabb(ray, AABB(cx - hx, cx + hx, cz - hz, cz + hz))
+            tall = ray_box(ray, Box((cx, 0, cz), (hx, 1e9, hz)))
+            assert (flat is None) == (tall is None)
+            if flat is not None:
+                assert tall.distance == pytest.approx(flat.distance)
+
+    def test_raycast_picks_nearest_box(self):
+        near = Box((0, 0, 4), (1, 1, 1))
+        far = Box((0, 0, 9), (1, 1, 1))
+        hit = raycast((0, 0, 0), (0, 0, 1), [far, near])
+        assert hit.shape is near
+        assert hit.distance == pytest.approx(3.0)

@@ -5,10 +5,10 @@ Run: pip install 'LiquidRed[gui]' && python examples/pick_cube.py
 import numpy as np
 
 from LiquidRed.camera import Camera
-from LiquidRed.gui import Window
 from LiquidRed.grid import Renderer
+from LiquidRed.gui import Window
 from LiquidRed.objects import Cube
-from LiquidRed.raycast import Sphere, raycast
+from LiquidRed.raycast import Box, raycast
 
 W, H = 128, 64
 
@@ -17,12 +17,13 @@ light = np.array([0.5, -0.7, -1.0])
 light /= np.linalg.norm(light)
 renderer = Renderer(camera, light, W, H)
 
+# Each cube is picked with a Box of the same size: half extents of 1 for a 2-unit cube.
 cubes = [
-    (Cube(size=2, cx=-3.0, cy=0.0, cz=6.0), Sphere((-3.0, 0.0, 6.0), 1.4)),
-    (Cube(size=2, cx=0.0, cy=0.0, cz=8.0), Sphere((0.0, 0.0, 8.0), 1.4)),
-    (Cube(size=2, cx=3.0, cy=0.0, cz=6.0), Sphere((3.0, 0.0, 6.0), 1.4)),
+    (Cube(size=2, cx=-3.0, cy=0.0, cz=6.0), Box((-3.0, 0.0, 6.0), (1.0, 1.0, 1.0))),
+    (Cube(size=2, cx=0.0, cy=0.0, cz=8.0), Box((0.0, 0.0, 8.0), (1.0, 1.0, 1.0))),
+    (Cube(size=2, cx=3.0, cy=0.0, cz=6.0), Box((3.0, 0.0, 6.0), (1.0, 1.0, 1.0))),
 ]
-shapes = [sphere for _, sphere in cubes]
+shapes = [box for _, box in cubes]
 selected = None
 
 win = Window(renderer, title="LiquidRed - Click to Pick Cube", palette="red", fps=60)
@@ -35,8 +36,8 @@ while win.poll():
         selected = hit.shape if hit is not None else None
 
     renderer.clear_grid()
-    for cube, sphere in cubes:
-        is_selected = sphere is selected
+    for cube, box in cubes:
+        is_selected = box is selected
         for v0, v1, v2, v3 in cube.faces:
             renderer.draw_plane(v0, v1, v2, v3)
         edge_char = "#" if is_selected else "@"

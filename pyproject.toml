@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "LiquidRed"
-version = "1.3.0"
+version = "2.0.0"
 description = "3D GUI-based rasterization engine"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
   { name = "Mohammad Ibrahim", email = "kinetikzenassasin@gmail.com" },
   { name = "Gaganpreet Singh", email = "gaganpreetsingh1786@gmail.com"}
@@ -28,6 +29,9 @@ dev = [
   "pytest",
   "ruff",
 ]
+fast = [
+  "numba>=0.67",
+]
 docs = [
   "sphinx",
   "sphinx-rtd-theme",
@@ -36,6 +40,7 @@ docs = [
 [project.urls]
 Homepage = "https://github.com/Ibrahim2750mi/Liquid-Red/tree/release"
 Documentation = "https://liquidred.readthedocs.io/en/latest/"
+Changelog = "https://github.com/Ibrahim2750mi/Liquid-Red/blob/release/CHANGELOG.md"
 
 # ----------------------------
 # setuptools config (src layout)

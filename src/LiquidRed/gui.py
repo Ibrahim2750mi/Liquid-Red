@@ -157,6 +157,7 @@ class Window:
         self.just_pressed_keys = set()
         self.just_released_keys = set()
         self.keymap = _KEYMAP.copy()
+        self._down = set()  # physical keys (SDL keycodes) currently held
         self.lut = make_lut(palette)
         self._frame_time = 1.0 / fps
         self._t0 = time.perf_counter()
@@ -209,8 +210,10 @@ class Window:
             ``False`` once the window was closed or Esc was pressed.
         """
         running = True
-        previous = self.pressed.copy()
+        previous = set(self.pressed)
         prev_buttons = self.mouse.buttons.copy()
+        tapped, released = set(), set()
+        clicked, unclicked = set(), set()
         self.mouse.delta = (0, 0)
         self.mouse.wheel = (0, 0)
         ev = self._event
@@ -221,11 +224,11 @@ class Window:
             elif ev.type == sdl2.SDL_KEYDOWN:
                 if ev.key.keysym.sym == sdl2.SDLK_ESCAPE:
                     running = False
-                key = self.keymap.get(ev.key.keysym.sym)
-                if key:
-                    self.pressed.add(key)
+                self._down.add(ev.key.keysym.sym)
+                tapped.add(self.keymap.get(ev.key.keysym.sym))
             elif ev.type == sdl2.SDL_KEYUP:
-                self.pressed.discard(self.keymap.get(ev.key.keysym.sym))
+                self._down.discard(ev.key.keysym.sym)
+                released.add(self.keymap.get(ev.key.keysym.sym))
             elif ev.type == sdl2.SDL_MOUSEMOTION:
                 dx, dy = self.mouse.delta
                 self.mouse.delta = (dx + ev.motion.xrel, dy + ev.motion.yrel)
@@ -234,9 +237,13 @@ class Window:
                 btn = _BUTTONMAP.get(ev.button.button)
                 if btn:
                     self.mouse.buttons.add(btn)
+                    clicked.add(btn)
                 self.mouse.position = self._window_to_cell(ev.button.x, ev.button.y)
             elif ev.type == sdl2.SDL_MOUSEBUTTONUP:
-                self.mouse.buttons.discard(_BUTTONMAP.get(ev.button.button))
+                btn = _BUTTONMAP.get(ev.button.button)
+                self.mouse.buttons.discard(btn)
+                if btn:
+                    unclicked.add(btn)
                 self.mouse.position = self._window_to_cell(ev.button.x, ev.button.y)
             elif ev.type == sdl2.SDL_MOUSEWHEEL:
                 wx = ev.wheel.x
@@ -247,13 +254,18 @@ class Window:
                 cur_wx, cur_wy = self.mouse.wheel
                 self.mouse.wheel = (cur_wx + wx, cur_wy + wy)
             elif ev.type == sdl2.SDL_WINDOWEVENT and ev.window.event == sdl2.SDL_WINDOWEVENT_FOCUS_LOST:
-                self.pressed.clear()  # no stuck keys after alt-tab
+                self._down.clear()  # no stuck keys after alt-tab
                 self.mouse.buttons.clear()
 
-        self.just_pressed_keys = self.pressed - previous
-        self.just_released_keys = previous - self.pressed
-        self.mouse._just_pressed = self.mouse.buttons - prev_buttons
-        self.mouse._just_released = prev_buttons - self.mouse.buttons
+        # A name stays held while any key bound to it is down, so two keys bound to the same name
+        # don't cancel each other, and unbinding a held key doesn't leave it stuck.
+        self.pressed.clear()
+        self.pressed.update(self.keymap[k] for k in self._down if k in self.keymap)
+        # Events seen during the frame catch a tap that goes down and up between two polls.
+        self.just_pressed_keys = (self.pressed | tapped) - previous - {None}
+        self.just_released_keys = (previous | released) - self.pressed - {None}
+        self.mouse._just_pressed = (self.mouse.buttons | clicked) - prev_buttons
+        self.mouse._just_released = (prev_buttons | unclicked) - self.mouse.buttons
         return running
     
     def held(self, key):

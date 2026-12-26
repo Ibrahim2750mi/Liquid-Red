@@ -71,8 +71,68 @@ def test_unbind_key(window):
 
     push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_r)
     window.poll()
-    
+
     assert not window.held("restart")
+
+def test_tap_within_one_frame_is_pressed_and_released(window):
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_w)
+    push_key_event(sdl2.SDL_KEYUP, sdl2.SDLK_w)
+    window.poll()
+
+    assert window.just_pressed("w")
+    assert window.just_released("w")
+    assert not window.held("w")
+
+    window.poll()
+    assert not window.just_pressed("w")
+    assert not window.just_released("w")
+
+def test_two_keys_bound_to_one_name_do_not_cancel(window):
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_j)
+    window.poll()
+
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_SPACE)
+    push_key_event(sdl2.SDL_KEYUP, sdl2.SDLK_SPACE)
+    window.poll()
+
+    assert window.held("j")
+    assert not window.just_released("j")
+    assert not window.just_pressed("j")
+
+    push_key_event(sdl2.SDL_KEYUP, sdl2.SDLK_j)
+    window.poll()
+    assert not window.held("j")
+    assert window.just_released("j")
+
+def test_unbinding_a_held_key_does_not_leave_it_stuck(window):
+    window.bind(sdl2.SDLK_r, "restart")
+
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_r)
+    window.poll()
+    assert window.held("restart")
+
+    window.unbind(sdl2.SDLK_r)
+    push_key_event(sdl2.SDL_KEYUP, sdl2.SDLK_r)
+    window.poll()
+
+    assert not window.held("restart")
+    assert window.just_released("restart")
+
+    window.poll()
+    assert not window.held("restart")
+
+def test_focus_lost_releases_held_keys(window):
+    push_key_event(sdl2.SDL_KEYDOWN, sdl2.SDLK_w)
+    window.poll()
+
+    event = sdl2.SDL_Event()
+    event.type = sdl2.SDL_WINDOWEVENT
+    event.window.event = sdl2.SDL_WINDOWEVENT_FOCUS_LOST
+    sdl2.SDL_PushEvent(event)
+    window.poll()
+
+    assert not window.held("w")
+    assert window.just_released("w")
 
 
 def test_rgb_scene_and_character_share_frame(window):
@@ -205,6 +265,20 @@ def test_mouse_button_just_pressed_held_and_released(window):
     assert window.mouse.just_released("left")
 
     window.poll()
+    assert not window.mouse.just_released("left")
+
+
+def test_mouse_click_within_one_frame_is_pressed_and_released(window):
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_BUTTON_LEFT)
+    push_mouse_button_event(sdl2.SDL_MOUSEBUTTONUP, sdl2.SDL_BUTTON_LEFT)
+    window.poll()
+
+    assert window.mouse.just_pressed("left")
+    assert window.mouse.just_released("left")
+    assert not window.mouse.held("left")
+
+    window.poll()
+    assert not window.mouse.just_pressed("left")
     assert not window.mouse.just_released("left")
 
 

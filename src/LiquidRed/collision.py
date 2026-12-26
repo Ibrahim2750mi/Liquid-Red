@@ -54,19 +54,19 @@ def _collide_circle_circle(a: Circle, b: Circle) -> Hit | None:
 
 
 def _collide_aabb_aabb(a: AABB, b: AABB) -> Hit | None:
-    overlap_x = min(a.max_x, b.max_x) - max(a.min_x, b.min_x)
-    overlap_z = min(a.max_z, b.max_z) - max(a.min_z, b.min_z)
-    if overlap_x <= 0.0 or overlap_z <= 0.0:
+    push_pos_x = a.max_x - b.min_x  # move b toward +x
+    push_neg_x = b.max_x - a.min_x  # move b toward -x
+    push_pos_z = a.max_z - b.min_z
+    push_neg_z = b.max_z - a.min_z
+    if min(push_pos_x, push_neg_x, push_pos_z, push_neg_z) <= 0.0:
         return None
 
-    center_dx = ((b.min_x + b.max_x) - (a.min_x + a.max_x)) * 0.5
-    center_dz = ((b.min_z + b.max_z) - (a.min_z + a.max_z)) * 0.5
+    depth_x, nx = (push_pos_x, 1.0) if push_pos_x <= push_neg_x else (push_neg_x, -1.0)
+    depth_z, nz = (push_pos_z, 1.0) if push_pos_z <= push_neg_z else (push_neg_z, -1.0)
 
-    if overlap_x < overlap_z:
-        nx = 1.0 if center_dx >= 0.0 else -1.0
-        return Hit(normal=(nx, 0.0), depth=overlap_x)
-    nz = 1.0 if center_dz >= 0.0 else -1.0
-    return Hit(normal=(0.0, nz), depth=overlap_z)
+    if depth_x < depth_z:
+        return Hit(normal=(nx, 0.0), depth=depth_x)
+    return Hit(normal=(0.0, nz), depth=depth_z)
 
 
 def _collide_circle_aabb(circle: Circle, box: AABB) -> Hit | None:

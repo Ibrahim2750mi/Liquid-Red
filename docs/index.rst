@@ -31,7 +31,7 @@ Features
 - Optional terminal output with ASCII intensity ramp
 - Camera with yaw/pitch rotation and jump physics, plus a follow camera
 - Plane helpers (``draw_plane_xy``, ``draw_plane_xz``, ``draw_plane_yz``)
-- Solid cube + wireframe edges, meshes, and OBJ loading with material colours
+- Solid cube + wireframe edges, meshes, and OBJ loading with material and texture colours
 - Transforms, billboards, blob shadows, fog, and particles
 - 2D collision (circles and boxes) and raycasting for mouse picking
 - GUI keyboard and mouse input, and optional terminal input via ``pynput``

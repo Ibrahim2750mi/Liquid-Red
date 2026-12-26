@@ -304,6 +304,8 @@ def test_draw_mesh_preserves_mesh_data(renderer):
     )
 
 def test_draw_mesh_color_override(renderer, monkeypatch):
+    # Count triangles through the per-triangle path; with numba they go to the batch kernel instead.
+    monkeypatch.setattr("LiquidRed.grid.njit", None)
 
     box = Mesh.box(2, 2, 2)
 
@@ -807,6 +809,8 @@ def test_draw_mesh_reuses_clipped_intersection_vertices(
 def test_draw_mesh_clipped_faces_preserve_shading(
     renderer, monkeypatch, color
 ):
+    # Count triangles through the per-triangle path; with numba they go to the batch kernel instead.
+    monkeypatch.setattr("LiquidRed.grid.njit", None)
     renderer.camera.x = 0
     renderer.camera.y = 0
     renderer.camera.z = 0
@@ -930,3 +934,32 @@ def test_draw_mesh_matches_draw_triangle(renderer, depths):
         rtol=1e-9,
         atol=1e-9
     )
+
+@pytest.mark.parametrize("cull", ["none", "back"])
+def test_batched_rgb_mesh_matches_per_triangle_path(monkeypatch, cull):
+    import LiquidRed.grid as grid
+
+    if grid.njit is None:
+        pytest.skip("numba is not installed, so both paths are the per-triangle path")
+
+    rng = np.random.default_rng(4)
+    sphere = Mesh.sphere(1.5, 10)
+    mesh = Mesh(sphere.vertices, sphere.faces, colors=rng.integers(0, 256, (len(sphere.faces), 3), dtype=np.uint8))
+
+    def render():
+        camera = Camera(position=(0.3, -0.2, -0.4), yaw=0.2, pitch=0.1, fov=80)
+        renderer = Renderer(camera, np.array([-0.3, -1.0, -0.5]), 96, 64, near=0.3)
+        renderer.clear_grid(background=(5, 5, 5))
+        # One sphere crosses the near plane, one is fully in front.
+        renderer.draw_mesh(mesh, position=(0.0, 0.0, 0.5), cull=cull)
+        renderer.draw_mesh(mesh, position=(1.0, 0.5, 5.0), cull=cull)
+        return renderer
+
+    batched = render()
+    monkeypatch.setattr(grid, "njit", None)
+    one_by_one = render()
+
+    assert batched.color_mask.any()
+    np.testing.assert_array_equal(batched.color, one_by_one.color)
+    np.testing.assert_array_equal(batched.color_mask, one_by_one.color_mask)
+    np.testing.assert_array_equal(batched.z_buffer, one_by_one.z_buffer)

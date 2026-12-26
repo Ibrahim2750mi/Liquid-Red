@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.1 (2026-12-27)
+
+### Added
+
+- **Texture colours in `Mesh.from_obj`.** When a material has a PNG texture (`map_Kd`), each face takes the texture's
+  colour at its texture coordinates (`vt`), times `Kd`. Kits that keep their colours in one palette image, such as
+  Kenney's 3D kits, now load in colour instead of plain white.
+- **`LiquidRed.image.load_png()`** reads PNG files (greyscale, RGB and palette, with or without alpha, 1 to 16 bits)
+  using only the standard library.
+
+### Changed
+
+- **RGB meshes are drawn as one batch.** `draw_mesh` used to shade, clip and rasterize each face in a Python loop, so
+  it cost about 70 microseconds per triangle whatever the canvas size. Colored meshes now go through the batched
+  rasterizer in one call, with the same pixels as before. A 15,912-triangle Kenney cave room went from 1,140 ms to
+  13 ms with numba (`pip install "LiquidRed[fast]"`), or 634 ms without it. Character-shaded meshes are unchanged.
+
 ## 2.0.0 (2026-12-27)
 
 LiquidRed 2.0.0 is the first release built with the Tinkering Lab IITR Winter Projects 2026 contributors. It adds RGB

@@ -1577,6 +1577,106 @@ class Renderer:
             near=self.near,
         )
 
+    def _draw_mesh_rgb_batch(
+        self, mesh, color, cull, intensities, camera_vertices, projected_vertices, finite, valid
+    ):
+        """
+        Shade, clip, cull and rasterize an RGB mesh as one batch of triangles.
+
+        Gives the same pixels as drawing each face with ``_rasterize_triangle``: the same
+        gamma-corrected flat shading, the same near-plane clipping for faces that cross the
+        near plane, the same back-face test, and the original face order, so depth ties
+        resolve the same way. With numba installed the whole batch goes through
+        ``_rasterize_triangles_kernel`` in one call.
+        """
+        faces = mesh.faces
+        face_count = len(faces)
+
+        # Flat Lambert shading for every face at once, matching draw_plane().
+        if color is not None:
+            base = np.broadcast_to(np.asarray(color, dtype=float), (face_count, 3))
+        elif mesh.colors.ndim == 1:
+            base = np.broadcast_to(mesh.colors.astype(float), (face_count, 3))
+        else:
+            base = mesh.colors.astype(float)
+        base = (base / 255.0) ** 2.2
+        shaded = np.clip(base * intensities[:, None] * self.light.color, 0.0, 1.0) ** (1.0 / 2.2)
+        shaded = np.clip(np.round(shaded * 255.0), 0, 255).astype(np.uint8)
+
+        face_finite = finite[faces].all(axis=1)
+        face_valid = valid[faces]
+        visible = face_finite & face_valid.all(axis=1)
+        crossing = face_finite & face_valid.any(axis=1) & ~visible
+
+        # Faces fully in front of the near plane reuse the batch-projected vertices.
+        face_index = [np.flatnonzero(visible)]
+        triangles = [projected_vertices[faces[visible]]]
+
+        # Faces crossing the near plane are clipped one by one, as before.
+        crossing_faces = np.flatnonzero(crossing)
+        if len(crossing_faces):
+            near = self.near
+            projection_cache = {
+                tuple(camera_vertices[j]): projected_vertices[j] for j in np.flatnonzero(valid)
+            }
+            clipped_index = []
+            clipped_triangles = []
+            for i in crossing_faces:
+                camera_triangle = tuple(Point3d(*camera_vertices[j]) for j in faces[i])
+                for triangle in clip_triangle_near(*camera_triangle, near=near):
+                    projected = []
+                    for point in triangle:
+                        key = (point.x, point.y, point.z)
+                        if key not in projection_cache:
+                            p = self.project_3d(point)
+                            projection_cache[key] = np.array((p.x, p.y, p.z))
+                        projected.append(projection_cache[key])
+                    clipped_index.append(i)
+                    clipped_triangles.append(projected)
+            if clipped_triangles:
+                face_index.append(np.asarray(clipped_index, dtype=np.intp))
+                triangles.append(np.asarray(clipped_triangles, dtype=float).reshape(-1, 3, 3))
+
+        face_index = np.concatenate(face_index)
+        triangles = np.concatenate(triangles)
+        if len(triangles) == 0:
+            return
+
+        # Keep the original face order; a stable sort keeps a face's clipped pieces in order too.
+        order = np.argsort(face_index, kind="stable")
+        face_index = face_index[order]
+        triangles = triangles[order]
+
+        keep = np.isfinite(triangles).all(axis=(1, 2))
+        if cull == "back":
+            v1, v2, v3 = triangles[:, 0], triangles[:, 1], triangles[:, 2]
+            # point_position_wrt_line(v1, v2, v3.x, v3.y) < 0 means back-facing.
+            side = (v3[:, 0] - v1[:, 0]) * (v2[:, 1] - v1[:, 1]) - (v3[:, 1] - v1[:, 1]) * (v2[:, 0] - v1[:, 0])
+            keep &= ~(side < 0)
+        triangles = np.ascontiguousarray(triangles[keep])
+        colors = np.ascontiguousarray(shaded[face_index[keep]])
+        if len(triangles) == 0:
+            return
+
+        if njit is not None:
+            _rasterize_triangles_kernel(
+                triangles,
+                colors,
+                self.z_buffer,
+                self.color,
+                self.color_mask,
+                self.overlay_mask is not None,
+                True,
+            )
+        else:
+            for triangle, rgb in zip(triangles, colors, strict=True):
+                self._rasterize_triangle(
+                    Point3d(*triangle[0]),
+                    Point3d(*triangle[1]),
+                    Point3d(*triangle[2]),
+                    color=(int(rgb[0]), int(rgb[1]), int(rgb[2])),
+                )
+
     def draw_mesh(
         self,
         mesh,
@@ -1759,6 +1859,13 @@ class Renderer:
             0.0,
             1.0
         )
+
+        # RGB meshes are rasterized as one batch; character-shaded meshes use the loop below.
+        if color is not None or mesh.colors is not None:
+            self._draw_mesh_rgb_batch(
+                mesh, color, cull, intensities, camera_vertices, projected_vertices, finite, valid
+            )
+            return
 
         # --------------------------------------------------
         # 7. Iterate over indexed triangular faces

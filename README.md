@@ -16,7 +16,7 @@ For terminal rendering and keyboard input only:
 python -m pip install LiquidRed
 ```
 
-To make batched triangle drawing (`Renderer.draw_triangles`, used by particles) much faster, add the `fast` extra, which installs numba:
+To make coloured meshes, particles and `Renderer.draw_triangles` much faster, add the `fast` extra, which installs numba. It also spreads the drawing over all your CPU cores (set `NUMBA_NUM_THREADS` to use fewer):
 
 ```bash
 python -m pip install "LiquidRed[gui,fast]"

@@ -7,8 +7,9 @@ Install the SDL2 GUI backend and its dependencies:
 
    python -m pip install "LiquidRed[gui]"
 
-To make batched triangle drawing (``Renderer.draw_triangles``, used by particles)
-much faster, add the ``fast`` extra, which installs numba:
+To make coloured meshes, particles and ``Renderer.draw_triangles`` much faster,
+add the ``fast`` extra, which installs numba. It also spreads the drawing over
+all your CPU cores (set ``NUMBA_NUM_THREADS`` to use fewer):
 
 .. code-block:: bash
 

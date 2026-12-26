@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Batched drawing uses every CPU core.** With numba installed, coloured meshes, particles and `draw_triangles` now
+  split the screen into thin bands of rows and fill them on all cores at once. Every band draws the triangles in the
+  same order and no two bands share a pixel, so the picture is exactly the same as before. On a 4-core laptop, filling
+  the pixels of a 15,912-triangle Kenney cave room went from 33 ms to 10 ms at 640x480. Set `NUMBA_NUM_THREADS` to use
+  fewer cores; tiny canvases (under 64x32) stay on one core.
+
 ## 2.0.1 (2026-12-27)
 
 ### Added

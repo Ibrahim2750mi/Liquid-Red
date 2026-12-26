@@ -90,7 +90,10 @@ while True:
 - Optional ASCII terminal output and `pynput` keyboard input
 - Perspective projection with configurable horizontal FOV
 - Z-buffer, barycentric triangle rasterization, and Lambert shading
-- Camera yaw, pitch, and jump controls
-- Plane helpers and cube geometry
+- Camera yaw, pitch, and jump controls, plus a follow camera
+- Mouse input, with just-pressed and just-released keys and buttons
+- Plane helpers, cube geometry, meshes, and OBJ loading with material colours
+- Transforms, billboards, blob shadows, fog, and particles
+- 2D collision (circles and boxes) and raycasting for mouse picking
 
 For API documentation and more examples, see the [docs](docs/index.rst).

@@ -1,5 +1,5 @@
 Camera Migration Guide (FOV & ``look_at``)
-========================================
+==========================================
 
 ``Camera`` now uses a horizontal field of view (``fov``, in degrees), a
 ``position`` tuple, and places the eye directly at ``position``.

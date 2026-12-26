@@ -10,5 +10,10 @@ API Reference
    geometry
    objects
    mesh
+   light
+   fog
+   particles
+   collision
+   raycast
    events
    gui

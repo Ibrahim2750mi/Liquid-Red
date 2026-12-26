@@ -88,7 +88,7 @@ Colored faces use gamma-corrected Lambert shading consistent with
 ``Renderer.draw_plane``.
 
 Mesh Near-Plane Clipping
-~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 Mesh rendering respects the configurable ``renderer.near`` distance.
 

@@ -624,10 +624,12 @@ Because starting a global listener is a side effect, `__init__.py` loads `events
 
 `poll()` reads SDL's queue of events each frame:
 
-- **Key down:** if the SDL key code is in `_KEYMAP`, add its name to `window.pressed`.
-- **Key up:** remove it.
+- **Key down:** remember the physical key (its SDL key code) as held.
+- **Key up:** forget it.
 - **Window closed, or Esc pressed:** `poll()` returns `False` so your loop ends.
-- **Window lost focus:** clear all keys, which prevents a key from sticking after alt-tab.
+- **Window lost focus:** forget all keys, which prevents a key from sticking after alt-tab.
+
+After reading the queue, `window.pressed` is rebuilt from the held keys: a name is in it while *any* key bound to it is down, using the current `window.keymap`. So `J` and `Space` (both `"j"`) don't cancel each other, and a key unbound while held doesn't stay stuck. The key-down and key-up events seen during the frame also feed `just_pressed` and `just_released`, so a tap that goes down and up between two polls still counts.
 
 ### 10.3 The key table
 

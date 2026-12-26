@@ -85,7 +85,7 @@ def test_camera_view_matrix_matches_world_to_camera_and_is_rigid_inverse():
     via_batch = renderer._world_to_camera_batch(world_pts)
     assert np.allclose(via_view, via_batch, atol=1e-9)
 
-    for p, expected in zip(world_pts, via_view):
+    for p, expected in zip(world_pts, via_view, strict=True):
         got = renderer.world_to_camera(Point3d(*p))
         assert np.allclose([got.x, got.y, got.z], expected, atol=1e-9)
 

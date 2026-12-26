@@ -8,15 +8,13 @@ import argparse
 import time
 from pathlib import Path
 
-from PIL import Image
-
 import numpy as np
+from PIL import Image
 
 from LiquidRed import Mesh
 from LiquidRed.camera import Camera, FlyController
 from LiquidRed.grid import Renderer
 from LiquidRed.gui import Window
-
 
 parser = argparse.ArgumentParser()
 parser.add_argument(

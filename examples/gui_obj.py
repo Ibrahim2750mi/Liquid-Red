@@ -22,7 +22,6 @@ from LiquidRed.camera import Camera, FlyController
 from LiquidRed.grid import Renderer
 from LiquidRed.gui import Window
 
-
 EXAMPLE_DIR = Path(__file__).resolve().parent
 
 parser = argparse.ArgumentParser()

@@ -21,7 +21,6 @@ from LiquidRed.camera import Camera
 from LiquidRed.geometry import Point3d, point_position_wrt_line
 from LiquidRed.grid import Renderer
 
-
 WIDTH = 192
 HEIGHT = 108
 TRIANGLE_COUNT = 800
@@ -199,11 +198,11 @@ def main():
     new_depth_time = statistics.median(timings["depth"])
     new_painter_time = statistics.median(timings["painter"])
     paired_depth_speedup = statistics.median(
-        old / depth for old, depth in zip(timings["old"], timings["depth"])
+        old / depth for old, depth in zip(timings["old"], timings["depth"], strict=True)
     )
     paired_painter_improvement = statistics.median(
         (1 - painter / depth) * 100
-        for depth, painter in zip(timings["depth"], timings["painter"])
+        for depth, painter in zip(timings["depth"], timings["painter"], strict=True)
     )
 
     print("Individual timings (seconds)")

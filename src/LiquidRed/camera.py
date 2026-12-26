@@ -1,5 +1,6 @@
-import numpy as np
 import warnings
+
+import numpy as np
 
 from .geometry import Point3d
 from .transform import compose_rigid, invert_rigid, rotation_matrix
@@ -48,13 +49,30 @@ class Camera:
         Timestamp when jump started (0 if grounded).
     """
 
-    def __init__(self,position=(0, 0, -1),yaw=0.0,pitch=0.0,fov=75.0,*,x=None,y=None,z=None,focal_length=None,zoom=None,gravity=5,):
+    def __init__(
+        self,
+        position=(0, 0, -1),
+        yaw=0.0,
+        pitch=0.0,
+        fov=75.0,
+        *,
+        x=None,
+        y=None,
+        z=None,
+        focal_length=None,
+        zoom=None,
+        gravity=5,
+    ):
         if len(position) != 3:
             raise ValueError("position must have 3 coordinates (x, y, z)")
 
         px, py, pz = float(position[0]), float(position[1]), float(position[2])
         if x is not None or y is not None or z is not None:
-            warnings.warn("x, y, z parameters are deprecated; pass position=(x, y, z) instead.",DeprecationWarning,stacklevel=2,)
+            warnings.warn(
+                "x, y, z parameters are deprecated; pass position=(x, y, z) instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
             if x is not None:
                 px = float(x)
             if y is not None:
@@ -70,12 +88,17 @@ class Camera:
         self.jump = 0
         self.gravity = gravity
 
-        if (0 < fov < 180): self._fov = fov
-        else: raise ValueError("fov must be between 0 and 180 deg")
+        if not 0 < fov < 180:
+            raise ValueError("fov must be between 0 and 180 deg")
+        self._fov = fov
 
 
         if focal_length is not None or zoom is not None:
-            warnings.warn("focal_length and zoom are deprecated; use fov (in degrees) instead.",DeprecationWarning,stacklevel=2,)
+            warnings.warn(
+                "focal_length and zoom are deprecated; use fov (in degrees) instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
             self._use_legacy_projection = True
             self._focal_length = 5.0 if focal_length is None else float(focal_length)
             self._zoom = 1.0 if zoom is None else float(zoom)
@@ -416,7 +439,9 @@ class Camera:
         - **J** → Jump
         - **Arrow keys** → Look left / right / up / down (sent by :class:`LiquidRed.gui.Window`)
         """
-        warnings.warn("Camera.update() is deprecated. Use FlyController.update() instead.", DeprecationWarning, stacklevel=2)
+        warnings.warn(
+            "Camera.update() is deprecated. Use FlyController.update() instead.", DeprecationWarning, stacklevel=2
+        )
         if self.jump:
             self.y = -(5 * (now - self.jump) - self.gravity / 2 * (now - self.jump) ** 2)
 

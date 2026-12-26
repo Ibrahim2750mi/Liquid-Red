@@ -11,7 +11,6 @@ import numpy as np
 from LiquidRed import Camera, Mesh
 from LiquidRed.grid import Renderer
 
-
 BOX_COUNT = 200
 W, H = 160, 100
 WARMUP_RUNS = 3

@@ -585,7 +585,11 @@ class Mesh:
                 for token in line[1:]:
                     parts = token.split("/")
                     if (
-                        len(parts) > 3 or not parts[0] or (len(parts) == 2 and not parts[1]) or (len(parts) == 3 and not parts[1] and not parts[2])):
+                        len(parts) > 3
+                        or not parts[0]
+                        or (len(parts) == 2 and not parts[1])
+                        or (len(parts) == 3 and not parts[1] and not parts[2])
+                    ):
                         raise ValueError(f"Line {line_no}: malformed face entry")
 
                     v_idx = _resolve_index(parts[0], len(vertices), line_no, "vertex")

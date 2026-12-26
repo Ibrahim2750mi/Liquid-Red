@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from LiquidRed.camera import Camera
-from LiquidRed.geometry import Point3d, get_lambert_char
+from LiquidRed.geometry import get_lambert_char
 from LiquidRed.grid import Renderer
 from LiquidRed.light import Light
 from LiquidRed.objects import Cube

@@ -1,12 +1,12 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
-from pathlib import Path
 
 from LiquidRed import Mesh
 from LiquidRed.camera import Camera
-from LiquidRed.grid import Renderer
 from LiquidRed.geometry import Point3d, get_lambert_char
-
+from LiquidRed.grid import Renderer
 from LiquidRed.objects import Cube
 
 

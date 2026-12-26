@@ -311,6 +311,47 @@ class Camera:
         cam_to_world = compose_rigid(r_cam_to_world, self.position)
         return invert_rigid(cam_to_world)
 
+    def screen_ray(self, sx, sy, canvas_width, canvas_height):
+        """
+        Return a world-space :class:`LiquidRed.raycast.Ray` from the camera eye through pixel ``(sx, sy)``.
+
+        Parameters
+        ----------
+        sx, sy : float
+            Screen-space pixel coordinates matching :meth:`LiquidRed.grid.Renderer.project_3d`.
+        canvas_width : int
+            Canvas width in pixels.
+        canvas_height : int
+            Canvas height in pixels.
+
+        Returns
+        -------
+        Ray
+            World-space ray with origin at ``self.position`` and unit-length direction.
+        """
+        from .raycast import Ray
+
+        if canvas_width <= 0 or canvas_height <= 0:
+            raise ValueError("Canvas dimensions must be positive")
+
+        fov_deg = self.effective_fov(canvas_width)
+        focal_px = (canvas_width / 2.0) / np.tan(np.radians(fov_deg) / 2.0)
+        cam_dir = np.array(
+            [
+                (sx - canvas_width / 2.0) / focal_px,
+                (sy - canvas_height / 2.0) / focal_px,
+                1.0,
+            ],
+            dtype=np.float64,
+        )
+        r_world_to_cam = self.view_matrix()[:3, :3]
+        world_dir = r_world_to_cam.T @ cam_dir
+        world_dir /= np.linalg.norm(world_dir)
+        return Ray(
+            origin=self.position,
+            direction=(float(world_dir[0]), float(world_dir[1]), float(world_dir[2])),
+        )
+
     def yaw(self, p):
         """
         Apply rotation in the XZ plane (yaw rotation).

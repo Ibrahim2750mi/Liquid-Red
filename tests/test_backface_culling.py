@@ -135,6 +135,8 @@ class _Spy:
 
 
 def test_closed_cube_draws_at_most_6_of_12_triangles_from_any_viewpoint(monkeypatch):
+    # Count triangles through the per-triangle path; with numba they go to the batch kernel instead.
+    monkeypatch.setattr("LiquidRed.grid.njit", None)
     cube = Mesh.box(2.0, 2.0, 2.0)
     assert len(cube.faces) == 12
     for position in _viewpoints():

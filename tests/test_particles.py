@@ -222,15 +222,42 @@ def _renderer():
     return renderer
 
 
-def test_draw_uses_spherical_centered_billboards(monkeypatch):
+@pytest.mark.parametrize(("yaw", "pitch"), [(0.0, 0.0), (0.7, -0.4), (-2.5, 0.9)])
+def test_draw_matches_spherical_centered_billboards(yaw, pitch):
+    camera = Camera(position=(0.0, 0.0, 0.0), yaw=yaw, pitch=pitch)
+    forward = (np.sin(yaw) * np.cos(pitch), -np.sin(pitch), np.cos(yaw) * np.cos(pitch))
+    emitter = _emitter(size_start=1.5, size_end=0.2, life=2.0, life_spread=1.0)
+    emitter.emit(40, tuple(6.0 * c for c in forward), velocity_spread=2.0, position_spread=3.0)
+    for _ in range(20):
+        emitter.update()
+
+    batched = Renderer(camera, np.array([0.0, 0.0, -1.0]), 64, 48)
+    batched.clear_grid(background=(0, 0, 0))
+    drawn = emitter.draw(batched)
+
+    one_by_one = Renderer(camera, np.array([0.0, 0.0, -1.0]), 64, 48)
+    one_by_one.clear_grid(background=(0, 0, 0))
+    expected = 0
+    for i in np.flatnonzero(emitter.life > 0.0):
+        r, g, b = emitter.color[i]
+        size = float(emitter.size[i])
+        color = (int(r), int(g), int(b))
+        expected += one_by_one.draw_billboard(
+            emitter.position[i], size, size, color, anchor="center", mode="spherical"
+        )
+
+    assert drawn == expected > 0
+    np.testing.assert_array_equal(batched.color, one_by_one.color)
+    np.testing.assert_array_equal(batched.color_mask, one_by_one.color_mask)
+    np.testing.assert_allclose(batched.z_buffer, one_by_one.z_buffer, rtol=1e-12)
+
+
+def test_draw_skips_particles_smaller_than_one_pixel():
     renderer = _renderer()
-    calls = []
-    monkeypatch.setattr(renderer, "draw_billboard", lambda *a, **k: calls.append((a, k)) or True)
-    emitter = _emitter()
-    emitter.emit(3, (0.0, 0.0, 8.0))
-    assert emitter.draw(renderer) == 3
-    assert len(calls) == 3
-    assert all(k == {"anchor": "center", "mode": "spherical"} for _, k in calls)
+    emitter = _emitter(size_start=0.001, size_end=0.001)
+    emitter.emit(5, (0.0, 0.0, 50.0))
+    assert emitter.draw(renderer) == 0
+    assert not renderer.color.any()
 
 
 def test_draw_skips_dead_particles():

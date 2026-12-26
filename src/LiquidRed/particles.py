@@ -9,8 +9,11 @@ class ParticleEmitter:
 
     All particle data lives in NumPy arrays allocated once in ``__init__``. A ring
     buffer decides which slot the next particle uses, so the oldest particle is
-    recycled when the pool is full and nothing is allocated while the emitter runs.
-    ``update`` is vectorized and uses a fixed time step.
+    recycled when the pool is full and the pool never grows. ``update`` is
+    vectorized, uses a fixed time step and allocates no memory. ``emit`` and
+    ``draw`` make short-lived temporary arrays (converting arguments, building the
+    quads to draw), which are freed straight away, so memory use stays flat
+    however long the emitter runs.
 
     Parameters
     ----------
@@ -309,7 +312,13 @@ class ParticleEmitter:
         """
         Draw every living particle as a spherical billboard.
 
-        Particles are opaque and depth-tested, so no sorting is needed.
+        Particles are opaque and depth-tested, so no sorting is needed. All living
+        particles are drawn in one :meth:`~LiquidRed.grid.Renderer.draw_triangles`
+        call, two triangles each, which matches calling
+        :meth:`~LiquidRed.grid.Renderer.draw_billboard` with ``anchor="center"`` and
+        ``mode="spherical"`` for every particle but is much faster, especially with
+        numba installed (``pip install "LiquidRed[fast]"``). Particles smaller than
+        one pixel on screen are skipped, as in ``draw_billboard``.
 
         Parameters
         ----------
@@ -321,15 +330,34 @@ class ParticleEmitter:
         int
             Number of particles sent to the rasterizer (not culled).
         """
-        drawn = 0
-        for i in np.flatnonzero(self.life > 0.0):
-            r, g, b = self.color[i]
-            drawn += renderer.draw_billboard(
-                self.position[i],
-                float(self.size[i]),
-                float(self.size[i]),
-                (int(r), int(g), int(b)),
-                anchor="center",
-                mode="spherical",
-            )
-        return drawn
+        alive = np.flatnonzero(self.life > 0.0)
+        if len(alive) == 0:
+            return 0
+        position = self.position[alive]
+        size = self.size[alive]
+
+        # Skip particles under one pixel wide: depth > F * size, with F the focal length in pixels.
+        depth = renderer._world_to_camera_batch(position)[:, 2]
+        fov = renderer.camera.effective_fov(renderer.canvas_width)
+        focal_px = (renderer.canvas_width / 2.0) / np.tan(np.radians(fov) / 2.0)
+        keep = depth <= focal_px * size
+        if not keep.any():
+            return 0
+        position = position[keep]
+        half = (size[keep] / 2.0)[:, None]
+
+        right, up = renderer._camera_axes()
+        side = right * half
+        rise = up * half
+        bottom_left = position - rise - side
+        bottom_right = position - rise + side
+        top_right = position + rise + side
+        top_left = position + rise - side
+
+        # Two triangles per quad, in the same order and winding as draw_billboard.
+        triangles = np.empty((len(position), 2, 3, 3))
+        triangles[:, 0] = np.stack((bottom_left, bottom_right, top_right), axis=1)
+        triangles[:, 1] = np.stack((bottom_left, top_right, top_left), axis=1)
+        colors = np.repeat(np.trunc(self.color[alive][keep]), 2, axis=0)
+        renderer.draw_triangles(triangles.reshape(-1, 3, 3), colors)
+        return len(position)

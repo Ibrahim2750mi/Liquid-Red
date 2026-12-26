@@ -63,6 +63,12 @@ class Camera:
         zoom=None,
         gravity=5,
     ):
+        if isinstance(position, (int, float)):
+            # Camera(x, y, z) with positional numbers was the 1.x signature.
+            raise TypeError(
+                "Camera's first argument is now position=(x, y, z); "
+                "write Camera(position=(x, y, z)) instead of Camera(x, y, z)"
+            )
         if len(position) != 3:
             raise ValueError("position must have 3 coordinates (x, y, z)")
 

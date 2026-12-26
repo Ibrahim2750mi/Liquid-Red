@@ -300,6 +300,12 @@ class TestCameraFovAndLookAt(unittest.TestCase):
         with self.assertRaises(ValueError):
             cam.fov = -10
 
+    def test_old_positional_xyz_gives_a_clear_error(self):
+        with self.assertRaisesRegex(TypeError, r"Camera\(position=\(x, y, z\)\)"):
+            Camera(0, 0, -5)
+        with self.assertRaises(ValueError):
+            Camera(position=(0, 0))
+
 
 class TestCameraFrustumCulling(unittest.TestCase):
     def setUp(self):

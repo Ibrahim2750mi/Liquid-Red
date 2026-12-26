@@ -1,0 +1,61 @@
+# Changelog
+
+## 2.0.0 (2026-12-27)
+
+LiquidRed 2.0.0 is the first release built with the Tinkering Lab IITR Winter Projects 2026 contributors. It adds RGB
+color, meshes, lighting, a real camera, input, HUD drawing, effects, collision and raycasting, and makes the rasterizer
+much faster.
+
+### Upgrading from 1.3.0
+
+- **`Camera` takes a position tuple.** `Camera(0, 0, -5)` with positional numbers no longer works; write
+  `Camera(position=(0, 0, -5))`. `Camera(x=..., y=..., z=...)` still works but is deprecated.
+- **The default camera uses a field of view.** `Camera()` now uses `fov=75` degrees, and the eye sits exactly at
+  `position`. In 1.3.0 the eye was `focal_length` units behind it, so scenes look different. `focal_length=` and
+  `zoom=` still work but are deprecated. See the [camera migration guide](docs/camera_migration.rst) to convert them.
+- **`Camera.update()` is deprecated.** Use `FlyController(camera).update(window.pressed, dt)`, which moves by time
+  instead of by frame. It still works, and its A/D strafe keys now move the right way after turning (#41).
+- **Character draws still work.** Calls without `color=` draw characters as before, and `"#"` still skips the depth
+  test.
+
+### Added
+
+- **Color and output:** an RGB color buffer next to the character grid (#43), RGB window, image and terminal output
+  (#54), `Renderer.to_image()` and `Renderer.save_image()` / `LiquidRed.image.save_png()` to save frames as PNG
+  without SDL or extra packages, a sky gradient with `draw_sky` (#57), and fog (#69).
+- **Meshes:** a validated `Mesh` with box, plane, cylinder, cone and sphere primitives (#45), `Mesh.from_obj` with
+  `.mtl` material and vertex colors (#49), `Renderer.draw_mesh` with vectorized projection (#60), and `Transform` with
+  parenting and `Camera.view_matrix()` (#67).
+- **Lighting:** a directional `Light` with color and an ambient term (#44), and gamma-corrected shading for colored
+  surfaces.
+- **Camera:** `fov`, `position` and `look_at()` (#50), `FlyController` with jump and time-based movement (#47),
+  `FollowCamera` (#58), view-frustum culling with `Camera.can_see()` (#70), and `Camera.screen_ray()` (#75).
+- **Input:** `just_pressed`, `just_released`, `bind()` and `unbind()` (#46), mouse buttons, movement, wheel and
+  relative mode (#59), and a fixed-timestep `GameLoop` (#52).
+- **HUD:** rectangles, bars and panels drawn on top of the scene (#48), a minimap (#63), and 3x5 bitmap text (#68).
+- **Effects:** billboards (#62), blob shadows (#66), and a pooled `ParticleEmitter` with presets (#65).
+- **Rendering:** near-plane clipping (#51), back-face culling (#73), and batched `Renderer.draw_triangles`, which uses
+  numba when it is installed (#71).
+- **Collision and picking:** 2D `Circle`, `AABB` and `OBB` shapes with `collide`, `resolve` and swept circles (#72,
+  #74), and raycasting against boxes and spheres, including a 3D `Box` (#75).
+- **Packaging:** `FlyController`, `FollowCamera`, `Mesh`, `Light`, `Fog`, `Transform` and `ParticleEmitter` can be
+  imported from `LiquidRed`, and a `fast` extra installs numba (`pip install "LiquidRed[fast]"`).
+- **Docs:** a contributor guide with an engine walkthrough, conventions, examples and API pages for every module.
+
+### Changed
+
+- Triangle rasterization is vectorized and much faster (#53).
+- Particles are drawn in one batched call: 500 particles went from 75 ms to 1.5 ms with numba.
+
+### Fixed
+
+- The depth buffer interpolates depth perspective-correctly, so intersecting surfaces sort properly (#55).
+- A/D strafing moved the wrong way after turning (#41).
+- A quick key tap between two frames is no longer missed, two keys bound to one name no longer cancel each other, and
+  unbinding a held key no longer leaves it stuck.
+- A circle whose center is inside a box is pushed out through the nearest side instead of deeper in.
+
+### Contributors
+
+Thanks to @Chakshan-Arora, @Felicia-07, @Shadcosmo, @rudragoyal07, @Xh1014zzz, @aadityabishnoi890-creator,
+@Srinivas3-sys, @rohitmco, @ghostrich-egg and @shivani123-png.

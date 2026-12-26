@@ -53,7 +53,7 @@ finally:
     window.close()
 ```
 
-The full GUI corridor example is in [`examples/gui_corridor.py`](examples/gui_corridor.py).
+The full GUI corridor example is in [`examples/gui_corridor.py`](https://github.com/Ibrahim2750mi/Liquid-Red/blob/release/examples/gui_corridor.py).
 
 ## Terminal option
 
@@ -96,4 +96,4 @@ while True:
 - Transforms, billboards, blob shadows, fog, and particles
 - 2D collision (circles and boxes) and raycasting for mouse picking
 
-For API documentation and more examples, see the [docs](docs/index.rst).
+For API documentation and more examples, see the [docs](https://liquidred.readthedocs.io/en/latest/). Changes between versions are in the [changelog](https://github.com/Ibrahim2750mi/Liquid-Red/blob/release/CHANGELOG.md).

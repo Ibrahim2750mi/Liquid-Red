@@ -316,8 +316,7 @@ class ParticleEmitter:
         particles are drawn in one :meth:`~LiquidRed.grid.Renderer.draw_triangles`
         call, two triangles each, which matches calling
         :meth:`~LiquidRed.grid.Renderer.draw_billboard` with ``anchor="center"`` and
-        ``mode="spherical"`` for every particle but is much faster, especially with
-        numba installed (``pip install "LiquidRed[fast]"``). Particles smaller than
+        ``mode="spherical"`` for every particle but is much faster. Particles smaller than
         one pixel on screen are skipped, as in ``draw_billboard``.
 
         Parameters

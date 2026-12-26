@@ -1,4 +1,4 @@
-"""Corridor + cube in an SDL2 window. Run: pip install 'LiquidRed[gui]' && python examples/gui_corridor.py"""
+"""Corridor + cube in an SDL2 window. Run: python examples/gui_corridor.py"""
 import time
 
 import numpy as np

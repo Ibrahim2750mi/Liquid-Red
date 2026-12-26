@@ -4,7 +4,7 @@ Examples
 GUI Corridor
 ------------
 
-Install ``LiquidRed[gui]`` to run the SDL2 example. It draws a corridor and a cube, and uses the window keyboard controls:
+The SDL2 example draws a corridor and a cube, and uses the window keyboard controls:
 
 .. literalinclude:: ../examples/gui_corridor.py
    :language: python

@@ -963,3 +963,35 @@ def test_batched_rgb_mesh_matches_per_triangle_path(monkeypatch, cull):
     np.testing.assert_array_equal(batched.color, one_by_one.color)
     np.testing.assert_array_equal(batched.color_mask, one_by_one.color_mask)
     np.testing.assert_array_equal(batched.z_buffer, one_by_one.z_buffer)
+
+
+@pytest.mark.parametrize("band_height", [1, 3, 8, 64])
+@pytest.mark.parametrize("workers", [1, 3, 8])
+def test_parallel_kernel_matches_one_core_kernel(band_height, workers):
+    import LiquidRed.grid as grid
+
+    if grid.njit is None:
+        pytest.skip("numba is not installed")
+    rng = np.random.default_rng(band_height * 10 + workers)
+    width, height, count = 97, 61, 300
+    triangles = np.empty((count, 3, 3))
+    triangles[:, :, 0] = rng.uniform(-20, width + 20, (count, 3))
+    triangles[:, :, 1] = rng.uniform(-20, height + 20, (count, 3))
+    triangles[:, :, 2] = rng.uniform(0.5, 20, (count, 3))
+    triangles[: count // 3, :, 2] = 5.0  # equal depths, so drawing order decides who wins
+    triangles[: count // 2, :, :2] = np.round(triangles[: count // 2, :, :2])  # edges exactly on band borders
+    colors = rng.integers(0, 256, (count, 3), dtype=np.uint8)
+
+    results = []
+    for parallel in (False, True):
+        z = np.full((height, width), np.inf)
+        color = np.zeros((height, width, 3), dtype=np.uint8)
+        mask = np.zeros((height, width), dtype=bool)
+        if parallel:
+            grid._rasterize_triangles_parallel(triangles, colors, z, color, mask, False, True, band_height, workers)
+        else:
+            grid._rasterize_triangles_kernel(triangles, colors, z, color, mask, False, True)
+        results.append((z, color, mask))
+
+    for one_core, banded in zip(*results, strict=True):
+        np.testing.assert_array_equal(one_core, banded)

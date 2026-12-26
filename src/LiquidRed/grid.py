@@ -11,9 +11,14 @@ from typing import Any
 import numpy as np
 
 try:
-    from numba import njit
+    from numba import get_num_threads as numba_threads
+    from numba import njit, prange
 except ImportError:
     njit = None
+    prange = range
+
+    def numba_threads():
+        return 1
 
 from .geometry import Point3d, compute_surface_normal, get_lambert_char, point_position_wrt_line
 from .image import save_png
@@ -21,7 +26,7 @@ from .light import Light
 from .transform import Transform, transform_normals, transform_points
 
 
-def _rasterize_triangles_kernel(
+def _rasterize_rows(
     triangles,
     colors,
     z_buffer,
@@ -29,11 +34,19 @@ def _rasterize_triangles_kernel(
     color_mask,
     overlay,
     depth_test,
+    indices,
+    top,
+    bottom,
 ):
-    """Rasterize projected RGB triangles directly into the render buffers."""
+    """
+    Rasterize the triangles listed in ``indices`` into rows ``top`` to ``bottom`` (inclusive).
+
+    Triangles are drawn in the order listed, so where two have the same depth the result does
+    not depend on how the rows are split up.
+    """
     height, width = z_buffer.shape
 
-    for index in range(len(triangles)):
+    for index in indices:
         v1 = triangles[index, 0]
         v2 = triangles[index, 1]
         v3 = triangles[index, 2]
@@ -60,7 +73,12 @@ def _rasterize_triangles_kernel(
         inv_z1 = (1.0 / v1[2] - inv_z3) / area
         inv_z2 = (1.0 / v2[2] - inv_z3) / area
 
-        for y in range(min_y, max_y + 1):
+        # Only the rows in this call's range. This comes after the skip test above, so a
+        # range that holds just one row of a triangle still draws that row.
+        row_start = max(min_y, top)
+        row_end = min(max_y, bottom)
+
+        for y in range(row_start, row_end + 1):
             for x in range(min_x, max_x + 1):
                 e1 = (
                     (x - v2[0]) * (v3[1] - v2[1])
@@ -106,8 +124,136 @@ def _rasterize_triangles_kernel(
                     color_mask[y, x] = True
 
 
+def _rasterize_triangles_kernel(
+    triangles,
+    colors,
+    z_buffer,
+    color_buffer,
+    color_mask,
+    overlay,
+    depth_test,
+):
+    """Rasterize projected RGB triangles directly into the render buffers, on one core."""
+    _rasterize_rows(
+        triangles,
+        colors,
+        z_buffer,
+        color_buffer,
+        color_mask,
+        overlay,
+        depth_test,
+        np.arange(len(triangles)),
+        0,
+        z_buffer.shape[0] - 1,
+    )
+
+
+# Rows per band in the parallel kernel. Thin bands, dealt out to the workers in turn, spread
+# the busy part of the screen evenly across cores.
+_BAND_HEIGHT = 8
+
+# Below this many pixels the parallel kernel's thread start-up costs more than it saves
+# (measured on a 4-core laptop: about 15 microseconds a call).
+_PARALLEL_MIN_PIXELS = 64 * 32
+
+
+def _band_lists(triangles, height, width, band_height):
+    """
+    List, for each band of rows, the triangles whose bounding box reaches it, in drawing order.
+
+    Returns ``(offsets, indices)``: band ``b``'s triangles are ``indices[offsets[b]:offsets[b + 1]]``.
+    Triangles that are off screen or too thin to draw are left out, using the same test as
+    ``_rasterize_rows``, which still checks every pixel itself.
+    """
+    bands = (height + band_height - 1) // band_height
+    count = len(triangles)
+    first = np.empty(count, dtype=np.int64)
+    last = np.empty(count, dtype=np.int64)
+    sizes = np.zeros(bands + 1, dtype=np.int64)
+
+    for index in range(count):
+        ys = triangles[index, :, 1]
+        xs = triangles[index, :, 0]
+        min_y = max(0, int(np.floor(min(ys[0], ys[1], ys[2]))))
+        max_y = min(height - 1, int(np.ceil(max(ys[0], ys[1], ys[2]))))
+        min_x = max(0, int(np.floor(min(xs[0], xs[1], xs[2]))))
+        max_x = min(width - 1, int(np.ceil(max(xs[0], xs[1], xs[2]))))
+        if min_x >= max_x or min_y >= max_y:
+            first[index] = 1
+            last[index] = 0
+            continue
+        first[index] = min_y // band_height
+        last[index] = max_y // band_height
+        for band in range(first[index], last[index] + 1):
+            sizes[band + 1] += 1
+
+    offsets = np.cumsum(sizes)
+    fill = offsets[:-1].copy()
+    indices = np.empty(offsets[-1], dtype=np.int64)
+    for index in range(count):
+        for band in range(first[index], last[index] + 1):
+            indices[fill[band]] = index
+            fill[band] += 1
+    return offsets, indices
+
+
+def _rasterize_triangles_parallel(
+    triangles,
+    colors,
+    z_buffer,
+    color_buffer,
+    color_mask,
+    overlay,
+    depth_test,
+    band_height,
+    workers,
+):
+    """
+    Rasterize projected RGB triangles with the rows split between ``workers`` cores.
+
+    The canvas is cut into bands of ``band_height`` rows, and each band gets the list of
+    triangles that reach it (see ``_band_lists``). Worker ``w`` draws bands ``w``,
+    ``w + workers``, ``w + 2 * workers`` and so on, so every worker gets some of the busy middle
+    of the screen. Bands never share a pixel, so workers never write to the same place, and
+    every band draws its triangles in the original order. The result is the same as the
+    one-core kernel.
+    """
+    height, width = z_buffer.shape
+    bands = (height + band_height - 1) // band_height
+    offsets, indices = _band_lists(triangles, height, width, band_height)
+    for worker in prange(workers):
+        for band in range(worker, bands, workers):
+            top = band * band_height
+            bottom = min(height - 1, top + band_height - 1)
+            _rasterize_rows(
+                triangles,
+                colors,
+                z_buffer,
+                color_buffer,
+                color_mask,
+                overlay,
+                depth_test,
+                indices[offsets[band] : offsets[band + 1]],
+                top,
+                bottom,
+            )
+
+
 if njit is not None:
+    _rasterize_rows = njit(cache=True)(_rasterize_rows)
+    _band_lists = njit(cache=True)(_band_lists)
     _rasterize_triangles_kernel = njit(cache=True)(_rasterize_triangles_kernel)
+    _rasterize_triangles_parallel = njit(cache=True, parallel=True)(_rasterize_triangles_parallel)
+
+
+def _rasterize_batch(triangles, colors, z_buffer, color_buffer, color_mask, overlay, depth_test):
+    """Rasterize a batch with the numba kernels, spread over cores when the canvas is large enough."""
+    if numba_threads() > 1 and z_buffer.size >= _PARALLEL_MIN_PIXELS:
+        _rasterize_triangles_parallel(
+            triangles, colors, z_buffer, color_buffer, color_mask, overlay, depth_test, _BAND_HEIGHT, numba_threads()
+        )
+    else:
+        _rasterize_triangles_kernel(triangles, colors, z_buffer, color_buffer, color_mask, overlay, depth_test)
 
 
 # 3x5 bitmap font. Each string represents five rows of three pixels.
@@ -1528,7 +1674,7 @@ class Renderer:
         color_batch = np.asarray(projected_colors, dtype=np.uint8)
 
         if njit is not None:
-            _rasterize_triangles_kernel(
+            _rasterize_batch(
                 triangle_batch,
                 color_batch,
                 self.z_buffer,
@@ -1587,7 +1733,7 @@ class Renderer:
         gamma-corrected flat shading, the same near-plane clipping for faces that cross the
         near plane, the same back-face test, and the original face order, so depth ties
         resolve the same way. With numba installed the whole batch goes through
-        ``_rasterize_triangles_kernel`` in one call.
+        ``_rasterize_batch`` in one call, which spreads it over the CPU cores.
         """
         faces = mesh.faces
         face_count = len(faces)
@@ -1659,7 +1805,7 @@ class Renderer:
             return
 
         if njit is not None:
-            _rasterize_triangles_kernel(
+            _rasterize_batch(
                 triangles,
                 colors,
                 self.z_buffer,

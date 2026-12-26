@@ -335,7 +335,6 @@ class Window:
     def tick(self):
         """
         Sleep so the loop runs at no more than `fps`.
-        `FlyController.update` moves a fixed amount per call, so this also sets movement speed.
         Returns the elapsed frame time in seconds.
         """
         spare = self._frame_time - (time.perf_counter() - self._t0)

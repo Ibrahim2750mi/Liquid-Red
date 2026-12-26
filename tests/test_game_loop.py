@@ -2,7 +2,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from LiquidRed.gui import GameLoop
+pytest.importorskip("sdl2")
+
+from LiquidRed.gui import GameLoop  # noqa: E402
 
 
 @pytest.fixture

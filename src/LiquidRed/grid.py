@@ -16,6 +16,7 @@ except ImportError:
     njit = None
 
 from .geometry import Point3d, compute_surface_normal, get_lambert_char, point_position_wrt_line
+from .image import save_png
 from .light import Light
 from .transform import Transform, transform_normals, transform_points
 
@@ -852,6 +853,19 @@ class Renderer:
             Character-only draws have no RGB value of their own.
         """
         return self.apply_fog(self.color)
+
+    def save_image(self, path):
+        """
+        Save the RGB buffer (what :meth:`to_image` returns) as a PNG file.
+
+        Needs no extra packages, SDL or display.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            File to write.
+        """
+        save_png(path, self.to_image())
 
     def _rgb_rows(self, truecolor):
         """Yield luminance glyphs, optionally wrapped in 24-bit foreground escapes."""

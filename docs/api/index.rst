@@ -15,5 +15,6 @@ API Reference
    particles
    collision
    raycast
+   image
    events
    gui

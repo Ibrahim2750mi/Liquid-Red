@@ -9,12 +9,12 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 from LiquidRed import Mesh
 from LiquidRed.camera import Camera, FlyController
 from LiquidRed.grid import Renderer
 from LiquidRed.gui import Window
+from LiquidRed.image import save_png
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
@@ -79,7 +79,7 @@ try:
             
             output_path = Path(__file__).resolve().parent / "mesh_render.png"
 
-            Image.fromarray(frame).save(output_path)
+            save_png(output_path, frame)
 
             print(f"Frame saved to: {output_path}")
             break

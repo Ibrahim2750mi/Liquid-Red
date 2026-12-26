@@ -21,6 +21,7 @@ from LiquidRed import Mesh
 from LiquidRed.camera import Camera, FlyController
 from LiquidRed.grid import Renderer
 from LiquidRed.gui import Window
+from LiquidRed.image import save_png
 
 EXAMPLE_DIR = Path(__file__).resolve().parent
 
@@ -88,13 +89,10 @@ try:
 
         if args.frames is not None and frame_count >= args.frames:
 
-            # Pillow is only required for exporting images.
-            from PIL import Image
-
             output_path = EXAMPLE_DIR / "obj_render.png"
 
             frame = win.to_rgb()
-            Image.fromarray(frame).save(output_path)
+            save_png(output_path, frame)
 
             print(f"Frame saved to: {output_path}")
 

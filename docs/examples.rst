@@ -91,13 +91,15 @@ value. A character-only draw gets its display color from the window's
 palette, which is separate from the RGB buffer. Clearing the next frame
 leaves a captured image unchanged.
 
-From a checkout, install the engine and Pillow, then save a shaded cube
-and a bar to ``frame.png`` in the current directory. Only PNG export needs
-Pillow. Neither step requires SDL or a display.
+``Renderer.save_image(path)`` saves that buffer as a PNG, and
+``LiquidRed.image.save_png(path, rgb)`` saves any ``(height, width, 3)``
+array, such as ``Window.to_rgb()``. Neither needs extra packages, SDL or a
+display. From a checkout, install the engine, then save a shaded cube and a
+bar to ``frame.png`` in the current directory:
 
 .. code-block:: console
 
-   python -m pip install -e . Pillow
+   python -m pip install -e .
    python examples/headless.py
 
 .. literalinclude:: ../examples/headless.py

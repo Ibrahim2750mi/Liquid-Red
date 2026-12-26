@@ -1,7 +1,5 @@
 """Render bitmap text at different scales without starting SDL."""
 
-from PIL import Image
-
 from LiquidRed import Camera, Renderer
 
 
@@ -22,7 +20,7 @@ def main():
             anchor="center",
         )
 
-    Image.fromarray(renderer.to_image()).save("bitmap_text.png")
+    renderer.save_image("bitmap_text.png")
 
 
 if __name__ == "__main__":

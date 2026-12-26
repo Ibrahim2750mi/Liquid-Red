@@ -1,7 +1,5 @@
 """Render a shaded cube to frame.png without starting SDL."""
 
-from PIL import Image
-
 from LiquidRed import Camera, Cube, Renderer
 
 
@@ -16,7 +14,7 @@ def main():
 
     renderer.begin_overlay()
     renderer.draw_bar(16, 16, 100, 6, 0.75, (255, 184, 82), (54, 68, 96))
-    Image.fromarray(renderer.to_image()).save("frame.png")
+    renderer.save_image("frame.png")
 
 
 if __name__ == "__main__":

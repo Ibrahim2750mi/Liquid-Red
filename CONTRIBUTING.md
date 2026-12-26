@@ -77,7 +77,7 @@ If you are working from a clone of the repository, use an editable install of th
 SDL_VIDEODRIVER=dummy python your_script.py
 ```
 
-`Window.to_rgb()` returns the current frame as a NumPy array of shape `(height, width, 3)`, which you can save with Pillow or compare in a test.
+`Window.to_rgb()` returns the current frame as a NumPy array of shape `(height, width, 3)`, which you can save with `LiquidRed.image.save_png` or compare in a test.
 
 **Picking an issue:** see [Start here](#start-here) for what `P0`, `P1` and `P2` mean and how to claim an issue. Each issue lists `Depends on: Issue #N` at the top; do those first, because later issues build on them.
 

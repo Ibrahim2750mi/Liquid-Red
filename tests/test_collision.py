@@ -47,7 +47,7 @@ def test_circle_aabb_symmetry_and_inside_case():
     c_in = Circle(3.5, 2.0, 1.0)
     h_in = collide(c_in, box)
     assert h_in is not None
-    assert h_in.normal == (1.0, 0.0)
+    assert h_in.normal == (-1.0, 0.0)
     assert h_in.depth == pytest.approx(1.5)
 
 
@@ -207,3 +207,96 @@ def test_resolve_preserves_obb_rotation():
     resolved_other, resolved_obb = resolve(other, obb, hit)
 
     assert resolved_obb.angle == pytest.approx(math.pi / 4)
+
+
+def _separated(a, b):
+    hit = collide(a, b)
+    # Shapes pushed apart can be left touching with a tiny overlap from floating-point rounding.
+    return hit is None or hit.depth < 1e-9
+
+
+def test_aabb_inside_aabb_depth_is_push_out_distance():
+    outer = AABB(0.0, 10.0, 0.0, 10.0)
+    inner = AABB(4.0, 6.0, 3.0, 7.0)
+    hit = collide(outer, inner)
+
+    assert hit is not None
+    assert hit.depth == pytest.approx(6.0)
+
+    ra, rb = resolve(outer, inner, hit, mass_a=0.0)
+    assert ra == outer
+    assert _separated(ra, rb)
+
+
+def test_aabb_sticking_through_aabb_pushes_out_along_z():
+    a = AABB(0.0, 10.0, 0.0, 2.0)
+    b = AABB(4.0, 6.0, -1.0, 5.0)
+    hit = collide(a, b)
+
+    assert hit is not None
+    assert hit.normal[0] == 0.0
+    assert hit.depth == pytest.approx(3.0)
+
+    ra, rb = resolve(a, b, hit)
+    assert _separated(ra, rb)
+
+
+def test_circle_inside_circle_separates():
+    a = Circle(0.0, 0.0, 1.0)
+    b = Circle(0.2, 0.0, 3.0)
+    hit = collide(a, b)
+
+    assert hit is not None
+    assert hit.depth == pytest.approx(3.8)
+
+    ra, rb = resolve(a, b, hit)
+    assert _separated(ra, rb)
+
+
+def test_circle_at_centre_of_aabb_separates():
+    circle = Circle(5.0, 5.0, 1.0)
+    box = AABB(0.0, 10.0, 0.0, 10.0)
+    hit = collide(circle, box)
+
+    assert hit is not None
+    assert hit.depth == pytest.approx(6.0)
+
+    rc, rb = resolve(circle, box, hit, mass_b=0.0)
+    assert rb == box
+    assert _separated(rc, rb)
+
+
+@pytest.mark.parametrize(
+    ("circle", "normal"),
+    [
+        (Circle(9.0, 5.0, 1.0), (-1.0, 0.0)),
+        (Circle(1.0, 5.0, 1.0), (1.0, 0.0)),
+        (Circle(5.0, 9.5, 1.0), (0.0, -1.0)),
+        (Circle(5.0, 0.5, 1.0), (0.0, 1.0)),
+    ],
+)
+def test_off_centre_circle_inside_aabb_is_pushed_out_through_nearest_side(circle, normal):
+    box = AABB(0.0, 10.0, 0.0, 10.0)
+    hit = collide(circle, box)
+
+    assert hit is not None
+    assert hit.normal == normal
+
+    rc, rb = resolve(circle, box, hit, mass_b=0.0)
+    assert _separated(rc, rb)
+    # The circle leaves through the side it was nearest to, not the far one.
+    assert rc.x == pytest.approx(circle.x - normal[0] * hit.depth)
+    assert rc.z == pytest.approx(circle.z - normal[1] * hit.depth)
+
+
+@pytest.mark.parametrize("angle", [0.3, math.pi / 4, 2.0])
+def test_circle_inside_rotated_obb_separates(angle):
+    box = OBB(0.0, 0.0, 4.0, 1.5, angle)
+    # 3 units along the box's local x axis, (cos a, -sin a): inside, near the short end.
+    circle = Circle(3.0 * math.cos(angle), -3.0 * math.sin(angle), 0.5)
+    hit = collide(circle, box)
+
+    assert hit is not None
+
+    rc, rb = resolve(circle, box, hit, mass_b=0.0)
+    assert _separated(rc, rb)

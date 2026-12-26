@@ -127,13 +127,14 @@ def _collide_circle_aabb(circle: Circle, box: AABB) -> Hit | None:
         top_pen = box.max_z - circle.z
         min_pen = min(left_pen, right_pen, bottom_pen, top_pen)
 
+        # Normal points from circle toward box, so resolve() pushes the circle out through the nearest side.
         if min_pen == right_pen:
-            return Hit(normal=(1.0, 0.0), depth=circle.radius + right_pen)
+            return Hit(normal=(-1.0, 0.0), depth=circle.radius + right_pen)
         if min_pen == left_pen:
-            return Hit(normal=(-1.0, 0.0), depth=circle.radius + left_pen)
+            return Hit(normal=(1.0, 0.0), depth=circle.radius + left_pen)
         if min_pen == top_pen:
-            return Hit(normal=(0.0, 1.0), depth=circle.radius + top_pen)
-        return Hit(normal=(0.0, -1.0), depth=circle.radius + bottom_pen)
+            return Hit(normal=(0.0, -1.0), depth=circle.radius + top_pen)
+        return Hit(normal=(0.0, 1.0), depth=circle.radius + bottom_pen)
 
     return None
 

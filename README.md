@@ -4,23 +4,11 @@ Liquid-Red is a Python 3D rasterizer with an SDL2 graphical window and an option
 
 ## Install
 
-Install the GUI backend (recommended):
-
-```bash
-python -m pip install "LiquidRed[gui]"
-```
-
-For terminal rendering and keyboard input only:
-
 ```bash
 python -m pip install LiquidRed
 ```
 
-To make coloured meshes, particles and `Renderer.draw_triangles` much faster, add the `fast` extra, which installs numba. It also spreads the drawing over all your CPU cores (set `NUMBA_NUM_THREADS` to use fewer):
-
-```bash
-python -m pip install "LiquidRed[gui,fast]"
-```
+This installs everything: the SDL2 window (PySDL2, with SDL2 itself bundled, so there is nothing else to install) and numba, which compiles the triangle drawing and spreads it over all your CPU cores (set `NUMBA_NUM_THREADS` to use fewer). The first run takes a few seconds longer while numba compiles; later runs reuse the compiled code.
 
 ## GUI quick start
 

@@ -1,4 +1,4 @@
-"""Mouse-look camera in an SDL2 window. Run: pip install 'LiquidRed[gui]' && python examples/mouse_look.py"""
+"""Mouse-look camera in an SDL2 window. Run: python examples/mouse_look.py"""
 import numpy as np
 
 from LiquidRed.camera import Camera, FlyController

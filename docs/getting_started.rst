@@ -1,19 +1,15 @@
 Getting Started
 ===============
 
-Install the SDL2 GUI backend and its dependencies:
-
 .. code-block:: bash
 
-   python -m pip install "LiquidRed[gui]"
+   python -m pip install LiquidRed
 
-To make coloured meshes, particles and ``Renderer.draw_triangles`` much faster,
-add the ``fast`` extra, which installs numba. It also spreads the drawing over
-all your CPU cores (set ``NUMBA_NUM_THREADS`` to use fewer):
-
-.. code-block:: bash
-
-   python -m pip install "LiquidRed[gui,fast]"
+This installs everything: the SDL2 window (PySDL2, with SDL2 itself bundled, so
+there is nothing else to install) and numba, which compiles the triangle drawing
+and spreads it over all your CPU cores (set ``NUMBA_NUM_THREADS`` to use fewer).
+The first run takes a few seconds longer while numba compiles; later runs reuse
+the compiled code.
 
 GUI Quick Start
 ---------------

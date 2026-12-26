@@ -63,13 +63,13 @@ Everything described in sections 2 to 12 was checked against LiquidRed **1.3.0**
 
 ## 1. Quick start for contributors
 
-**Install** the library with the window backend (the `gui` extra adds PySDL2 and bundled SDL2 binaries):
+**Install** the library. It comes with the window backend (PySDL2 and bundled SDL2 binaries) and numba:
 
 ```
-pip install "LiquidRed[gui]==1.3.0"
+pip install LiquidRed
 ```
 
-If you are working from a clone of the repository, use an editable install of that clone with the same extra, so your edits take effect immediately.
+If you are working from a clone of the repository, use an editable install of that clone, so your edits take effect immediately.
 
 **Run without a screen.** SDL has a "dummy" video driver, so you can run and test everything on a server or in CI:
 

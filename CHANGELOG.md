@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **The window and numba are installed by default.** `pip install LiquidRed` now brings PySDL2 (with SDL2 bundled) and
+  numba, so the fast, multi-core drawing and the SDL2 window work without asking for them. The `gui` and `fast`
+  extras are kept but empty, so `pip install "LiquidRed[gui,fast]"` still works.
 - **Batched drawing uses every CPU core.** With numba installed, coloured meshes, particles and `draw_triangles` now
   split the screen into thin bands of rows and fill them on all cores at once. Every band draws the triangles in the
   same order and no two bands share a pixel, so the picture is exactly the same as before. On a 4-core laptop, filling

@@ -6,7 +6,7 @@ Replaces the two terminal-bound pieces of the engine:
 - output: ``Renderer.show_grid()`` prints ASCII, ``Window.present()`` draws the same grid as pixels
 - input:  ``LiquidRed.events`` uses a global pynput listener, ``Window.pressed`` is filled from window events
 
-Requires the optional extra: ``pip install LiquidRed[gui]``.
+Uses PySDL2, which is installed with LiquidRed.
 """
 import ctypes
 import time
@@ -16,7 +16,7 @@ import numpy as np
 try:
     import sdl2
 except ImportError as exc:  # pragma: no cover
-    raise ImportError("LiquidRed.gui needs PySDL2: pip install 'LiquidRed[gui]'") from exc
+    raise ImportError("LiquidRed.gui needs PySDL2: pip install pysdl2 pysdl2-dll") from exc
 
 #: Characters the renderer can write, darkest to brightest (" " is an empty cell).
 #: ``".:-=+*#%@"`` is the ramp used by :func:`LiquidRed.geometry.get_lambert_char`.

@@ -17,21 +17,21 @@ requires-python = ">=3.11"
 
 dependencies = [
   "numpy>=1.24",
-  "pynput>=1.7"
+  "pynput>=1.7",
+  "pysdl2",
+  "pysdl2-dll",
+  "numba>=0.67",
 ]
 
 [project.optional-dependencies]
-gui = [
-  "pysdl2",
-  "pysdl2-dll",
-]
+# The window and numba are installed by default now. These stay so that older install
+# commands such as pip install "LiquidRed[gui,fast]" keep working.
+gui = []
 dev = [
   "pytest",
   "ruff",
 ]
-fast = [
-  "numba>=0.67",
-]
+fast = []
 docs = [
   "sphinx",
   "sphinx-rtd-theme",

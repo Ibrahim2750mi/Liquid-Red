@@ -1,7 +1,7 @@
 GUI (SDL2)
 ==========
 
-Requires ``pip install LiquidRed[gui]``.
+Uses PySDL2, which is installed with LiquidRed.
 
 .. automodule:: LiquidRed.gui
    :members:

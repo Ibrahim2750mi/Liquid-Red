@@ -1,6 +1,6 @@
 """Click to highlight a cube using Camera.screen_ray and raycast.
 
-Run: pip install 'LiquidRed[gui]' && python examples/pick_cube.py
+Run: python examples/pick_cube.py
 """
 import numpy as np
 

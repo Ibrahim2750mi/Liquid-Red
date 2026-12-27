@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.3 (2026-12-27)
+
+### Added
+
+- **Four example games** in `examples/games`, using low-poly models from Kenney's 3D kits (CC0): Star Lane (an
+  arcade space shooter), Kart Dash (a three-lap kart race), Cave Crawler (a step-by-step dungeon crawler) and Target
+  Range (a first-person shooting gallery). Each runs at 48 to 120 fps at 320x200 on a 4-core laptop, and the tests
+  play a scripted run of each one.
+
+### Changed
+
+- **`draw_mesh` is faster for coloured meshes.** It no longer builds a `Point3d` for every vertex before drawing a
+  coloured mesh, which only the character-shaded path uses. An 18,000-triangle scene draws about 3 ms faster.
+
 ## 2.0.2 (2026-12-27)
 
 ### Changed

@@ -43,6 +43,16 @@ finally:
 
 The full GUI corridor example is in [`examples/gui_corridor.py`](https://github.com/Ibrahim2750mi/Liquid-Red/blob/release/examples/gui_corridor.py).
 
+## Example games
+
+[`examples/games`](https://github.com/Ibrahim2750mi/Liquid-Red/tree/release/examples/games) has four small games made with low-poly models from [Kenney](https://kenney.nl)'s 3D kits (CC0): an arcade space shooter, a kart race, a dungeon crawler and a shooting gallery. From a clone of the repository:
+
+```bash
+python examples/games/kart_dash.py
+```
+
+![Star Lane, Kart Dash, Cave Crawler and Target Range](https://raw.githubusercontent.com/Ibrahim2750mi/Liquid-Red/release/docs/img/example_games.png)
+
 ## Terminal option
 
 The same renderer can print its character grid in the terminal. Importing `LiquidRed.events` starts the keyboard listener used by this example:

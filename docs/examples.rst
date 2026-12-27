@@ -1,6 +1,35 @@
 Examples
 ========
 
+Example Games
+-------------
+
+``examples/games`` has four small games built with LiquidRed and low-poly models from
+`Kenney <https://kenney.nl>`_'s 3D kits (CC0, public domain). Run any of them from a clone
+of the repository:
+
+.. code-block:: bash
+
+   python examples/games/star_lane.py
+
+.. image:: img/example_games.png
+   :alt: Star Lane, Kart Dash, Cave Crawler and Target Range
+
+- **Star Lane** (``star_lane.py``): an arcade space shooter. Arrow keys or WASD move, Space
+  fires. Shoot meteors and raider ships, and pick up crystals to recharge your shield.
+- **Kart Dash** (``kart_dash.py``): a three-lap kart race against two rivals. Up accelerates,
+  Down brakes, Left and Right steer; the grass slows you down.
+- **Cave Crawler** (``cave_crawler.py``): a step-by-step dungeon crawler. Arrow keys walk and
+  turn one square at a time. Gems feed your torch; find them all, then the gate. The corner
+  map fills in as you explore.
+- **Target Range** (``target_range.py``): a first-person shooting gallery. The mouse aims,
+  a click or Space fires. Targets pop up from behind crates for 60 seconds.
+
+Each game keeps its rules in a ``Game`` class with ``update(dt, controls)`` and
+``draw(renderer)``, so the same code runs in the window and in the tests, which play a
+scripted run of every game without opening a window. ``kit.py`` loads the models and
+merges static scenery into one mesh so it is drawn in one call. Esc quits.
+
 GUI Corridor
 ------------
 

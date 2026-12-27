@@ -1970,13 +1970,6 @@ class Renderer:
             camera_vertices[valid]
         )
 
-        projected_points = [
-            Point3d(*vertex) if is_valid else None
-            for vertex, is_valid in zip(
-                projected_vertices, valid, strict=False
-            )
-        ]
-
         # The coordinate-based cache is initialized only when
         # a triangle actually requires near-plane clipping.
         #
@@ -2012,6 +2005,14 @@ class Renderer:
                 mesh, color, cull, intensities, camera_vertices, projected_vertices, finite, valid
             )
             return
+
+        # The per-triangle path works with Point3d objects; the RGB batch above does not need them.
+        projected_points = [
+            Point3d(*vertex) if is_valid else None
+            for vertex, is_valid in zip(
+                projected_vertices, valid, strict=False
+            )
+        ]
 
         # --------------------------------------------------
         # 7. Iterate over indexed triangular faces
